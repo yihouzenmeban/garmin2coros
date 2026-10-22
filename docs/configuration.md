@@ -2,7 +2,7 @@
 
 只维护一套多账号 JSON：单账号也是 `accounts` 中的一组。
 空凭据模板 `config.example.json` 可提交；本地 `config.local.json` 已忽略，权限为 `0600`。
-普通运行不读取旧 `.env` 或单账号环境变量。
+普通运行不读取旧 `.env` 或单账号登录环境变量；Personal API Key 从 JSON 指定的环境变量读取。
 配置缺失、损坏或凭据不完整时直接报错，不自动回退。
 
 首次安装和初始化见 [README](../README.md)。初始化不覆盖已有文件；
@@ -35,7 +35,13 @@
 - `id`：稳定标识，1–64 位字母、数字、下划线或连字符，首位为字母或数字。
   不允许重复（不区分大小写）；已有登录或运动数据时，邮箱和区域更换需使用新 id。
 - `enabled`：布尔值，默认 `true`；停用组可保留空凭据，不可被单独运行。
-- `garmin`：`email`、`password`、`token_salt`、`domain`（`COM` 或 `CN`）。
+- `garmin.domain`：`COM` 或 `CN`。
+- `garmin.backend`：`personal_api` 或 `garth`；旧配置缺省时使用 `garth`，不会自动切换认证方式。
+- `garmin.email`：Garmin 账号邮箱，参与进度绑定；Personal API 不使用它登录或验证 Key 归属。
+- `personal_api`：当前仅支持 `COM`，填写 `api_key_env`，无需 `password` 或 `token_salt`。
+  环境变量名必须以 `GARMIN_` 开头、以 `API_KEY` 结尾，且仅包含大写字母、数字和下划线，
+  例如 `GARMIN_ACCOUNT_A_API_KEY`。Key 不写入 JSON，也不能放入 `defaults` / `options`。
+- `garth`：填写 `password`、`token_salt`，保留现有 `COM` / `CN` 支持。
 - `coros`：`email`、`password`。
 - `defaults` / 每组 `options`：公共与组内参数；组内值优先，不允许放账号密码。
   支持 `GARMIN_NEWEST_NUM`（非负整数）、`GARMIN_LOGIN_MODE`（`browser` 或 `password`）、
@@ -51,6 +57,45 @@
 JSON 中双引号与反斜杠按 JSON 规则转义，不执行 shell 展开。
 系统代理可以沿用，也可在 `defaults` / `options` 中覆盖或用空字符串取消。
 组内凭据不能被旧系统账号变量覆盖，子进程不继承全局 `GARTH_TOKEN` / `GARTH_HOME`。
+Personal API 子进程只接收本组 Key；其他 `GARMIN_*API_KEY` 环境变量会被移除。
+`--list` 不解析 Key 值；运行或认证检查时，所选启用账号缺少 Key 会在启动前报错。
+
+## 国际区切换到 Personal API
+
+保留原账号组 `id`、Garmin 邮箱和区域、COROS 邮箱，将本组 `garmin` 改为：
+
+```json
+{
+  "domain": "COM",
+  "backend": "personal_api",
+  "email": "your-account@example.invalid",
+  "api_key_env": "GARMIN_ACCOUNT_A_API_KEY"
+}
+```
+
+将示例邮箱替换为原配置邮箱。在国际区 [Garmin Connect 设置](https://connect.garmin.com/app/settings/personalApiToken)
+创建 Key，然后在启动脚本的同一终端隐藏输入（Bash / Zsh）：
+
+```bash
+read -rs GARMIN_ACCOUNT_A_API_KEY
+export GARMIN_ACCOUNT_A_API_KEY
+./run_sync.sh --account account_a --check-auth
+```
+
+输入 Key 后按回车。检查会读取一条运动并显示 ID，不下载、不上传，也不写入同步进度。
+在 Garmin Connect 核对 ID 后运行 `./run_sync.sh --account account_a`。
+环境变量只在当前终端及其子进程中有效；定时任务需在其运行环境中注入 Key。
+
+同一账号切换后沿用数据库、失败记录及扫描检查点，原 `garth_token.enc` 保留但不再读取。
+轮换同账号 Key 或修改其环境变量名不改变进度绑定。不要用别人的 Key 复用原进度：
+配置邮箱只是绑定标识，当前 Personal API 文档没有承诺返回可用于核验邮箱的稳定账号 ID。
+没有运动的账号无法通过活动 ID 核对身份。
+
+每次启动取得一个访问令牌，仅保存在内存中。令牌最长有效 24 小时，长任务提前更新，
+数据请求遇到 401 时最多重新获取并重试一次；并发请求共享更新结果。
+Key 自身到期或撤销后需要在 Connect 中重新创建；不会回退到密码或浏览器登录。
+官方认证说明见 [Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api/)
+和 [FAQ](https://developer.garmin.com/gc-developer-program/personal/personal-faq/)。
 
 ## 运行与 token
 
@@ -61,14 +106,18 @@ JSON 中双引号与反斜杠按 JSON 规则转义，不执行 shell 展开。
 | `--account ID` | 只处理指定的已启用账号组 |
 | `--jobs N` | 账号组并发数，默认 4；设为 1 时逐组处理 |
 | `--headless-only` | 不弹浏览器 |
-| `--browser-only` | 先使用可见浏览器刷新 token，再同步 |
-| `--refresh-token browser` / `password` | 仅刷新 token，不同步运动 |
+| `--browser-only` | 仅 Garth：先使用可见浏览器刷新 token，再同步 |
+| `--refresh-token browser` / `password` | 仅 Garth：刷新 token，不同步运动 |
+| `--check-auth` | 检查 Garmin 认证和最近一条运动，不执行同步 |
 | `--full-scan` | 完整扫描历史运动，忽略增量边界和数量限制 |
 | `--config PATH` | 指定账号 JSON 文件 |
 | `--list` | 只列组 id、启停状态和固定同步方向，不输出凭据 |
 
 `--headless-only` 与 `--browser-only` 互斥。默认运行方式见 README；
 网络、OSS 或 COROS 错误直接返回失败并保留进度，不触发 Garmin 浏览器登录。
+Personal API 不执行浏览器回退。所选账号中包含 Personal API 时，`--browser-only` 或
+`--refresh-token` 会在启动前报错；请用 `--account` 单独选择 Garth 账号。
+`--check-auth` 不能与 `--browser-only`、刷新 token、初始化、迁移或 `--list` 同时使用。
 仅刷新登录状态的示例：
 
 ```bash
@@ -90,7 +139,10 @@ JSON 中双引号与反斜杠按 JSON 规则转义，不执行 shell 展开。
 扫描与上传进度独立；未上传和失败记录仍从数据库读取，每批最多处理 1000 条。
 已有运动记录和同步状态会保留。
 
-启动时集中检查一次同步所需的 Python 包，普通同步与密码方式刷新 token 不检查或启动 Chromium。
+启动时按所选账号的后端集中检查 Python 包。`requirements.txt` 是公共依赖，
+`requirements-garmin-legacy.txt` 包含公共依赖及 Garth 专用依赖。
+纯 Personal API 运行不导入或安装 Garth、requests-oauthlib、Playwright 或 Chromium。
+普通同步与密码方式刷新 token 不检查或启动 Chromium。
 仅在实际需要浏览器登录时检查 Playwright 和 Chromium，缺失时安装；
 有待同步记录时才加载 COROS 所在地区的上传 SDK。
 
@@ -139,6 +191,7 @@ JSON 中双引号与反斜杠按 JSON 规则转义，不执行 shell 展开。
 已有记录（包括删除记录后留下的序号）、token、下载文件，或无法确认状态为空时，
 身份不一致仍拒绝运行，必须使用新 id；损坏的绑定不会自动覆盖。
 更换密码不影响进度；更换盐后需要重新登录。
+认证方式与 Personal API Key 不参与绑定摘要，同账号切换后端或轮换 Key 保留进度。
 一组失败后继续其他组，任何失败返回非零状态；失败记录可重试。
 
 `config.local.*`、`.env`、`.env.*`、`*.env`、整个 `db/`、运动下载目录、

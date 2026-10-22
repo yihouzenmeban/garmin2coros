@@ -9,7 +9,8 @@ import time
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEPENDENCIES = ("garth", "requests", "urllib3", "oss2", "boto3", "cryptography", "requests_oauthlib")
+DEPENDENCIES = ("requests", "urllib3", "oss2", "boto3", "cryptography")
+LEGACY_DEPENDENCIES = ("garth", "requests_oauthlib")
 
 
 def install(arguments: list[str]) -> None:
@@ -53,16 +54,19 @@ def installation_lock():
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def prepare_runtime(browser_required: bool = False) -> None:
+def prepare_runtime(browser_required: bool = False, *, backends: set[str] | None = None) -> None:
     started = time.monotonic()
-    dependencies = (*DEPENDENCIES, "playwright") if browser_required else DEPENDENCIES
+    legacy_required = browser_required or "garth" in (backends if backends is not None else {"garth"})
+    dependencies = (*DEPENDENCIES, *(LEGACY_DEPENDENCIES if legacy_required else ()),
+                    *(("playwright",) if browser_required else ()))
     if browser_required or any(importlib.util.find_spec(name) is None for name in dependencies):
         with installation_lock():
             # Another account may have installed the dependencies while this one waited.
             importlib.invalidate_caches()
             if any(importlib.util.find_spec(name) is None for name in dependencies):
                 print("[sync] 安装缺失依赖（所有账号共用一次）", flush=True)
-                arguments = ["-m", "pip", "install", "-r", str(PROJECT_ROOT / "requirements.txt")]
+                requirements = "requirements-garmin-legacy.txt" if legacy_required else "requirements.txt"
+                arguments = ["-m", "pip", "install", "-r", str(PROJECT_ROOT / requirements)]
                 install([*arguments, "playwright"] if browser_required else arguments)
                 importlib.invalidate_caches()
             if browser_required and not chromium_available():

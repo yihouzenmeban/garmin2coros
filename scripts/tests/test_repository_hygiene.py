@@ -39,7 +39,7 @@ class RepositoryHygieneTest(unittest.TestCase):
             for provider, fields in (("garmin", ("email", "password", "token_salt")),
                                      ("coros", ("email", "password"))):
                 for field in fields:
-                    self.assertEqual(group[provider][field], "")
+                    self.assertEqual(group[provider].get(field, ""), "")
 
 
 if __name__ == "__main__":

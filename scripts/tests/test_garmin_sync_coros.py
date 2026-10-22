@@ -112,6 +112,32 @@ class GarminSyncCorosTest(unittest.TestCase):
             access_token="test-login-token", region_id=2,
         )
 
+    def test_personal_backend_downloads_archive_through_existing_sync_pipeline(self):
+        import zipfile
+        from scripts.garmin.garmin_client import GarminClient
+        from scripts.garmin.com.personal_api import PersonalApiBackend
+        from scripts.tests.test_personal_api import response
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("activity.fit", b"synthetic-fit")
+        session = Mock()
+        session.request.side_effect = [response(text="synthetic-token"),
+                                       response(data=[{"activityId": 11}]),
+                                       response(content=buffer.getvalue())]
+        backend = PersonalApiBackend("synthetic-key", session_factory=lambda: session)
+        self.garmin_factory.side_effect = GarminClient
+        with patch.dict(os.environ, {"GARMIN_BACKEND": "personal_api",
+                                     "GARMIN_PERSONAL_API_KEY": "synthetic-key"}), \
+             patch("garmin.com.personal_api.PersonalApiBackend", return_value=backend):
+            code, output, errors = self.run_sync()
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.sync_status(11), 1)
+        self.assertEqual(session.request.call_count, 3)
+        self.assertEqual((self.database_dir / "fit" / "11.zip").read_bytes(), buffer.getvalue())
+        self.coros.uploadActivity.assert_called_once()
+        self.assertNotIn("synthetic-token", output + errors)
+
     def test_login_tls_failure_reports_safe_reason_and_preserves_pending_records(self):
         from requests import Request
         from requests.exceptions import SSLError

@@ -18,7 +18,7 @@ usage() {
   ./run_sync.sh --browser-only
 
 说明:
-  默认先尝试无头同步；仅 Garmin 认证失败时自动弹出浏览器刷新 token 后再重试同步。
+  Personal API 使用 API Key 同步；Garth 认证失败时自动弹出浏览器刷新 token 后重试。
   --headless-only  只跑无头同步，不自动弹浏览器
   --browser-only   先弹浏览器刷新 token，再执行同步
 EOF
@@ -44,8 +44,20 @@ pick_python() {
 validate_env() {
   local missing=()
   local key
+  local required=(GARMIN_AUTH_DOMAIN GARMIN_EMAIL COROS_EMAIL COROS_PASSWORD)
+  case "${GARMIN_BACKEND:-garth}" in
+    personal_api)
+      required+=(GARMIN_PERSONAL_API_KEY)
+      if [[ "${GARMIN_AUTH_DOMAIN:-}" != "COM" ]]; then
+        log "personal_api 当前仅支持 COM 国际区"
+        exit 2
+      fi
+      ;;
+    garth) required+=(GARMIN_PASSWORD GARMIN_TOKEN_SALT) ;;
+    *) log "不支持的 Garmin backend"; exit 2 ;;
+  esac
 
-  for key in GARMIN_AUTH_DOMAIN GARMIN_EMAIL GARMIN_PASSWORD GARMIN_TOKEN_SALT COROS_EMAIL COROS_PASSWORD; do
+  for key in "${required[@]}"; do
     if [[ -z "${!key:-}" ]]; then
       missing+=("$key")
     fi
@@ -97,6 +109,15 @@ main() {
 
   pick_python
   validate_env
+
+  if [[ "${GARMIN_BACKEND:-garth}" == "personal_api" ]]; then
+    if [[ "$mode" == "--browser-only" ]]; then
+      log "personal_api 不支持 --browser-only；请使用 --check-auth 检查 Key"
+      return 2
+    fi
+    run_headless_sync
+    return
+  fi
 
   if [[ "$mode" == "--browser-only" ]]; then
     refresh_token_in_browser

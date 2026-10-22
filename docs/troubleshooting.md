@@ -1,11 +1,26 @@
 # 同步排障
 
+## Personal API Key 或访问令牌失败
+
+先运行 `./run_sync.sh --account account_a --check-auth`，核对本组 `backend`、`domain`
+和 `api_key_env`。Key 必须设置在启动进程的环境中，环境变量名与 JSON 完全一致。
+
+令牌接口返回 400 / 401 / 403 / 404 时，检查 Key 是否失效、被撤销或来自其他区域；
+当前仅支持国际区 Personal API。国际区入口为 `personal.connectapi.garmin.com`。
+数据接口 401 会自动重新换取令牌并重试一次，仍失败则结束；403 不自动刷新。
+下载接口 404 表示运动或资源不存在，不会触发浏览器。
+无效 JSON 或损坏 ZIP 会报错，活动保留为待重试状态。
+
+连接错误、超时、429 及部分 5xx 最多请求 3 次，等待时间有上限；证书校验失败不重试。
+错误中不包含原始响应正文、Key 或访问令牌。Personal API 不需要刷新 Garth token，
+也不使用 `--browser-only` 或 `--refresh-token`。
+
 ## 登录或下载时出现 SSL / TLS 错误
 
 `SSLError`、`SSLEOFError` 或 `UNEXPECTED_EOF_WHILE_READING` 表示 HTTPS 通信失败。
 先检查网络与代理；不能仅凭这些错误判断密码或 token 已失效。
 
-Garmin 登录遇到连接错误、超时或 TLS EOF 时，会在底层请求重试后，
+Garth 登录遇到连接错误、超时或 TLS EOF 时，会在底层请求重试后，
 分别等待 60 秒、180 秒重试登录，最多尝试 3 次。证书校验失败和账号认证错误不参与这种延迟重试。
 重试保留当前账号锁与同步进度，最终失败返回非零退出码。
 
@@ -17,7 +32,7 @@ Garmin 登录遇到连接错误、超时或 TLS EOF 时，会在底层请求重�
 
 ## 浏览器登录需要验证码或 MFA
 
-使用可见浏览器为指定账号组登录：
+以下操作仅适用于 Garth 后端。使用可见浏览器为指定账号组登录：
 
 ```bash
 ./run_sync.sh --account account_a --browser-only

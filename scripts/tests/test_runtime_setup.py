@@ -25,7 +25,7 @@ class RuntimeSetupTest(unittest.TestCase):
              patch.object(runtime_setup, "install") as install, redirect_stdout(io.StringIO()):
             runtime_setup.prepare_runtime(browser_required=True)
         self.assertEqual(install.call_count, 2)
-        self.assertIn("requirements.txt", str(install.call_args_list[0]))
+        self.assertIn("requirements-garmin-legacy.txt", str(install.call_args_list[0]))
         self.assertEqual(install.call_args_list[1].args[0], ["-m", "playwright", "install", "chromium"])
 
     def test_password_refresh_does_not_require_browser(self):

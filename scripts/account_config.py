@@ -16,6 +16,7 @@ EXAMPLE_CONFIG_FILE = runtime_config.PROJECT_ROOT / "config.example.json"
 DEFAULT_STATE_ROOT = runtime_config.PROJECT_ROOT / "db" / "accounts"
 CREDENTIAL_KEYS = {
     "GARMIN_EMAIL", "GARMIN_PASSWORD", "GARMIN_TOKEN_SALT", "COROS_EMAIL", "COROS_PASSWORD",
+    "GARMIN_PERSONAL_API_KEY",
 }
 OPTION_KEYS = runtime_config.RUNTIME_ENV_KEYS | {"GARMIN_NEWEST_NUM", "SYNC_UPLOAD_WORKERS", "SYNC_DOWNLOAD_WORKERS"}
 DEFAULT_OPTIONS = {
@@ -90,19 +91,35 @@ def parse_config(data: object) -> list[Account]:
         # Accept the fixed direction field from existing local configurations.
         if group.get("direction", "garmin_to_coros") != "garmin_to_coros":
             raise ValueError(f"{account_id}: 仅支持 Garmin → COROS；请确认账号配置中的 direction。")
-        garmin = check_fields(group.get("garmin"), {"email", "password", "token_salt", "domain"}, "garmin")
+        garmin = check_fields(group.get("garmin"), {
+            "email", "password", "token_salt", "domain", "backend", "api_key_env",
+        }, "garmin")
         coros = check_fields(group.get("coros"), {"email", "password"}, "coros")
         domain = garmin.get("domain", "COM")
         if domain not in ("COM", "CN"):
             raise ValueError(f"{account_id}: Garmin domain 必须是 COM 或 CN。")
-        values = {"GARMIN_AUTH_DOMAIN": domain, **defaults,
+        backend = garmin.get("backend", "garth")
+        if backend not in ("garth", "personal_api"):
+            raise ValueError(f"{account_id}: Garmin backend 必须是 garth 或 personal_api。")
+        if backend == "personal_api" and domain != "COM":
+            raise ValueError(f"{account_id}: personal_api 当前仅支持 COM 国际区。")
+        key_env = garmin.get("api_key_env", "")
+        if not isinstance(key_env, str) or (key_env and not re.fullmatch(r"GARMIN_[A-Z0-9_]*API_KEY", key_env)):
+            raise ValueError(f"{account_id}: api_key_env 必须是 GARMIN_ 开头、API_KEY 结尾的大写环境变量名。")
+        if enabled and backend == "personal_api" and not key_env:
+            raise ValueError(f"{account_id}: personal_api 必须填写 api_key_env。")
+        if backend == "garth" and key_env:
+            raise ValueError(f"{account_id}: api_key_env 仅适用于 personal_api。")
+        values = {"GARMIN_AUTH_DOMAIN": domain, "GARMIN_BACKEND": backend,
+                  "GARMIN_API_KEY_ENV": key_env, "GARMIN_PERSONAL_API_KEY": "", **defaults,
                   **parse_options(group.get("options", {}))}
         for provider, fields in (("GARMIN", garmin), ("COROS", coros)):
             for name in (("email", "password", "token_salt") if provider == "GARMIN" else ("email", "password")):
                 value = fields.get(name, "")
-                if not isinstance(value, str) or (enabled and not value.strip()):
+                required = provider != "GARMIN" or name == "email" or backend == "garth"
+                if not isinstance(value, str) or (enabled and required and not value.strip()):
                     raise ValueError(f"{account_id}: {provider}_{name.upper()} 必须填写字符串。")
-                values[f"{provider}_{name.upper()}"] = value
+                values[f"{provider}_{name.upper()}"] = value if required else ""
         result.append(Account(account_id, enabled, values))
     return result
 
@@ -129,15 +146,21 @@ def worker_environment(
 ) -> dict[str, str]:
     source = os.environ if env is None else env
     private_keys = CREDENTIAL_KEYS | OPTION_KEYS | {
-        "GARMIN_AUTH_DOMAIN", "GARMIN_ENV_FILE", "SYNC_ACCOUNTS_JSON", "SYNC_ACCOUNTS_FILE",
+        "GARMIN_AUTH_DOMAIN", "GARMIN_BACKEND", "GARMIN_API_KEY_ENV", "GARMIN_ENV_FILE", "SYNC_ACCOUNTS_JSON", "SYNC_ACCOUNTS_FILE",
         "SYNC_ACCOUNT_WORKER", "SYNC_ACCOUNT_ID", "SYNC_STATE_ROOT", "SYNC_PROGRESS_TTY", "SYNC_FULL_SCAN",
     }
     proxies = {key: source[key] for key in runtime_config.RUNTIME_ENV_KEYS
                if key.lower().endswith("proxy") and key in source}
     values = {key: value for key, value in source.items()
-              if key not in private_keys and key.upper() not in {"GARTH_TOKEN", "GARTH_HOME"}}
+              if key not in private_keys and key.upper() not in {"GARTH_TOKEN", "GARTH_HOME"}
+              and not re.fullmatch(r"GARMIN_[A-Z0-9_]*API_KEY", key.upper())}
     values.update(proxies)
     values.update(account.env)
+    if account.env.get("GARMIN_BACKEND") == "personal_api":
+        key = source.get(account.env["GARMIN_API_KEY_ENV"], "")
+        if not key.strip() or any(character.isspace() for character in key):
+            raise ValueError(f"{account.id}: Personal API Key 环境变量未设置或包含空白字符。")
+        values["GARMIN_PERSONAL_API_KEY"] = key
     values.update(SYNC_ACCOUNT_WORKER="1")
     values.update(SYNC_ACCOUNT_ID=account.id, SYNC_STATE_ROOT=str(Path(state_root).resolve()))
     return values
@@ -150,12 +173,19 @@ def initialize_config(path: str | Path = DEFAULT_CONFIG_FILE, seed: Account | No
         account = seed
         group = data["accounts"][0]
         group["id"] = account.id
+        group["garmin"] = {
+            "domain": account.env["GARMIN_AUTH_DOMAIN"],
+            "backend": account.env.get("GARMIN_BACKEND", "garth"),
+            "email": account.env["GARMIN_EMAIL"],
+        }
+        if group["garmin"]["backend"] == "personal_api":
+            group["garmin"]["api_key_env"] = account.env["GARMIN_API_KEY_ENV"]
+        else:
+            group["garmin"].update(password=account.env["GARMIN_PASSWORD"],
+                                   token_salt=account.env["GARMIN_TOKEN_SALT"])
         data["accounts"] = [group, *[item for item in data["accounts"][1:]
                                     if item["id"].casefold() != account.id.casefold()]]
-        for provider in ("garmin", "coros"):
-            for key in group[provider]:
-                env_key = "GARMIN_AUTH_DOMAIN" if key == "domain" else f"{provider.upper()}_{key.upper()}"
-                group[provider][key] = account.env[env_key]
+        group["coros"] = {key: account.env[f"COROS_{key.upper()}"] for key in ("email", "password")}
         group["options"] = {key: value for key, value in account.env.items() if key in OPTION_KEYS}
         for key in ("GARMIN_NEWEST_NUM", "GARMIN_BROWSER_TIMEOUT_SECONDS", "SYNC_UPLOAD_WORKERS", "SYNC_DOWNLOAD_WORKERS"):
             if key in group["options"]:

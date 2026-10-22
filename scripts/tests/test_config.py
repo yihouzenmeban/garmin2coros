@@ -4,7 +4,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from scripts.garmin import generate_garth_token
+from scripts.garmin.cn import generate_garth_token
 import config
 
 

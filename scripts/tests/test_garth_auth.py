@@ -42,7 +42,7 @@ class GarthTelemetryTest(unittest.TestCase):
 
     def test_client_import_disables_telemetry_before_garth_initialization(self):
         self.run_isolated("""
-            from scripts.garmin.garmin_client import GarminClient
+            from scripts.garmin.cn.garth_backend import GarthBackend
             import garth
 
             assert garth.client.telemetry.enabled is False
@@ -53,7 +53,7 @@ class GarthTelemetryTest(unittest.TestCase):
 
     def test_token_generator_disables_telemetry_before_garth_initialization(self):
         self.run_isolated("""
-            from scripts.garmin.generate_garth_token import resolve_runtime
+            from scripts.garmin.cn.generate_garth_token import resolve_runtime
 
             runtime = resolve_runtime()
 

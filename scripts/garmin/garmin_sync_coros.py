@@ -18,7 +18,8 @@ if __name__ == "__main__":
     dispatch_cli(sync=True)
 
 from config import DB_DIR, GARMIN_FIT_DIR, load_sync_config
-from garmin.garmin_client import GarminClient
+from garmin.factory import create_garmin_client
+from garmin.backend import GarminApiError
 from garmin.garmin_db import GarminDB
 from garmin.garth_auth import GarthOAuthConsumerError
 from coros.coros_client import CorosActivityUploadError, CorosClient
@@ -33,6 +34,8 @@ from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, is_garmin_auth_error, netwo
 MODULE_LOAD_SECONDS = time.monotonic() - MODULE_STARTED
 
 SYNC_CONFIG = {
+    'GARMIN_BACKEND': 'garth',
+    'GARMIN_PERSONAL_API_KEY': '',
     'GARMIN_AUTH_DOMAIN': '',
     'GARMIN_EMAIL': '',
     'GARMIN_PASSWORD': '',
@@ -53,7 +56,7 @@ def init(garmin_db):
 
 
 def error_detail(error: Exception) -> str:
-    if isinstance(error, (CorosActivityUploadError, StsTokenError, GarthOAuthConsumerError)):
+    if isinstance(error, (CorosActivityUploadError, StsTokenError, GarthOAuthConsumerError, GarminApiError)):
         return str(error)
     return network_error_detail(error)
 
@@ -110,13 +113,7 @@ def main() -> int:
         sync_config = load_sync_config(SYNC_CONFIG)
         garmin_db = GarminDB("garmin.db")
         init(garmin_db)
-        garmin_client = GarminClient(
-            sync_config["GARMIN_EMAIL"],
-            sync_config["GARMIN_PASSWORD"],
-            sync_config["GARMIN_AUTH_DOMAIN"],
-            sync_config["GARMIN_NEWEST_NUM"],
-            token_salt=sync_config["GARMIN_TOKEN_SALT"],
-        )
+        garmin_client = create_garmin_client(sync_config)
 
         stage = "Garmin 登录"
         with timings.measure(stage):

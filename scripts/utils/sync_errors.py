@@ -9,6 +9,7 @@ TLS_REASONS = (
     "TLSV1_ALERT_INTERNAL_ERROR", "TLSV1_ALERT_PROTOCOL_VERSION",
 )
 NETWORK_HOSTS = {
+    "personal.connectapi.garmin.com",
     "connectapi.garmin.com", "connectapi.garmin.cn",
     "sso.garmin.com", "sso.garmin.cn", "thegarth.s3.amazonaws.com",
     "diauth.garmin.com", "diauth.garmin.cn",

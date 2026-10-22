@@ -1,0 +1,181 @@
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from scripts import account_config, account_state, runtime_setup, sync_accounts
+from scripts.tests.test_account_config import account_data
+
+
+def personal_account(account_id="account_a"):
+    data = account_data(account_id)
+    data["garmin"] = {"domain": "COM", "backend": "personal_api",
+                      "email": data["garmin"]["email"],
+                      "api_key_env": f"GARMIN_{account_id.upper()}_API_KEY"}
+    return data
+
+
+class PersonalApiIntegrationTest(unittest.TestCase):
+    def test_personal_config_resolves_only_selected_key_into_worker(self):
+        accounts = account_config.parse_config({"accounts": [personal_account(), personal_account("account_b")]})
+        parent = {"PATH": os.defpath, "GARMIN_ACCOUNT_A_API_KEY": "synthetic-key-a",
+                  "GARMIN_ACCOUNT_B_API_KEY": "synthetic-key-b",
+                  "GARMIN_PERSONAL_API_KEY": "synthetic-wrong-key", "GARMIN_PASSWORD": "wrong-password"}
+        for index, account in enumerate(accounts):
+            env = account_config.worker_environment(account, parent)
+            self.assertEqual(env["GARMIN_PERSONAL_API_KEY"], f"synthetic-key-{'ab'[index]}")
+            self.assertEqual(env["GARMIN_PASSWORD"], "")
+            self.assertNotIn("GARMIN_ACCOUNT_A_API_KEY", env)
+            self.assertNotIn("GARMIN_ACCOUNT_B_API_KEY", env)
+            self.assertNotIn("synthetic-key", repr(account))
+        with self.assertRaisesRegex(ValueError, "API Key"):
+            account_config.worker_environment(accounts[0], {})
+
+    def test_personal_config_rejects_cn_unknown_backend_and_unsafe_environment_reference(self):
+        for field, value in (("domain", "CN"), ("backend", "unknown"),
+                             ("api_key_env", "PATH"), ("api_key_env", "")):
+            data = personal_account()
+            data["garmin"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                account_config.parse_config({"accounts": [data]})
+
+    def test_backend_migration_and_key_rotation_keep_existing_binding_and_database(self):
+        old = account_config.parse_config({"accounts": [account_data()]})[0]
+        new = account_config.parse_config({"accounts": [personal_account()]})[0]
+        self.assertEqual(account_state.binding(old), account_state.binding(new))
+        with tempfile.TemporaryDirectory() as directory:
+            with account_state.lock_state(old, directory) as state:
+                (state / "garmin.db").write_bytes(b"synthetic-existing-progress")
+                (state / "garth_token.enc").write_bytes(b"synthetic-existing-token")
+            with account_state.lock_state(new, directory) as state:
+                self.assertEqual((state / "garmin.db").read_bytes(), b"synthetic-existing-progress")
+            rotated = personal_account()
+            rotated["garmin"]["api_key_env"] = "GARMIN_ROTATED_API_KEY"
+            rotated = account_config.parse_config({"accounts": [rotated]})[0]
+            self.assertEqual(account_state.binding(new), account_state.binding(rotated))
+
+    def test_initialize_preserves_personal_backend_and_environment_reference(self):
+        profile = account_config.parse_config({"accounts": [personal_account()]})[0]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            account_config.initialize_config(path, seed=profile)
+            loaded = account_config.load_accounts(path, env={})[0]
+            self.assertEqual(loaded.env, profile.env)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_key_redaction_covers_raw_encoded_and_unknown_api_keys(self):
+        env = {"GARMIN_PERSONAL_API_KEY": "synthetic-key+/="}
+        for text in ("synthetic-key+/=", "synthetic-key%2B%2F%3D", "api_key=unknown-private-value"):
+            safe = sync_accounts.redact(text, env)
+            self.assertNotIn("synthetic-key", safe)
+            self.assertNotIn("unknown-private-value", safe)
+
+    def test_personal_runtime_checks_only_common_dependencies(self):
+        with patch.object(runtime_setup.importlib.util, "find_spec", return_value=Mock()) as find, \
+             patch.object(runtime_setup, "install") as install, redirect_stdout(io.StringIO()):
+            runtime_setup.prepare_runtime(backends={"personal_api"})
+        self.assertNotIn("garth", [call.args[0] for call in find.call_args_list])
+        install.assert_not_called()
+
+    def test_personal_factory_and_sync_import_work_without_legacy_dependencies(self):
+        code = '''
+import importlib.abc, sys
+class Guard(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'garth', 'playwright', 'requests_oauthlib'}:
+            raise RuntimeError('Legacy dependency imported: ' + fullname)
+sys.meta_path.insert(0, Guard())
+from scripts.garmin.factory import create_garmin_client
+from scripts.garmin import garmin_sync_coros
+client = create_garmin_client({'GARMIN_BACKEND': 'personal_api', 'GARMIN_AUTH_DOMAIN': 'COM',
+                               'GARMIN_PERSONAL_API_KEY': 'synthetic-key'})
+client.close_downloads()
+'''
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_legacy_only_actions_are_rejected_before_runtime_or_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"accounts": [personal_account()]}))
+            for arguments in (["--browser-only"], ["--refresh-token", "browser"], ["--refresh-token", "password"]):
+                output = io.StringIO()
+                with patch.object(sync_accounts, "prepare_runtime") as prepare, \
+                     redirect_stdout(output), redirect_stderr(output):
+                    code = sync_accounts.main(["--config", str(path), *arguments])
+                self.assertEqual(code, 2)
+                self.assertIn("personal_api", output.getvalue())
+                prepare.assert_not_called()
+
+    def test_personal_shell_does_not_recover_auth_failure_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "calls.json"
+            python = Path(directory) / "python"
+            python.write_text(f"#!{sys.executable}\nimport pathlib,sys\np=pathlib.Path({str(trace)!r})\n"
+                              "p.write_text(p.read_text() + sys.argv[1] + '\\n' if p.exists() else sys.argv[1] + '\\n')\n"
+                              "sys.exit(3)\n")
+            python.chmod(0o700)
+            profile = account_config.parse_config({"accounts": [personal_account()]})[0]
+            env = account_config.worker_environment(profile, {"PATH": os.defpath, "GARMIN_ACCOUNT_A_API_KEY": "synthetic-key"})
+            env["PYTHON_BIN"] = str(python)
+            result = subprocess.run(["bash", "run_sync.sh"], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 3)
+            self.assertEqual(len(trace.read_text().splitlines()), 1)
+            self.assertIn("garmin_sync_coros.py", trace.read_text())
+
+    def test_auth_check_reads_one_activity_and_closes_client_without_sync(self):
+        from scripts.garmin import check_auth
+        client = Mock()
+        client.getActivities.return_value = [{"activityId": 42}]
+        with patch.object(check_auth, "create_garmin_client", return_value=client), \
+             patch.object(check_auth, "load_sync_config", return_value={}), \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(check_auth.main(), 0)
+        client.ensure_login.assert_called_once_with()
+        client.getActivities.assert_called_once_with(0, 1)
+        client.close_downloads.assert_called_once_with()
+        self.assertIn("42", output.getvalue())
+
+    def test_mixed_accounts_prepare_both_backends_and_personal_selection_prepares_only_personal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"accounts": [personal_account(), account_data("account_b")]}))
+            for arguments, expected in (([], {"garth", "personal_api"}),
+                                        (["--account", "account_a"], {"personal_api"})):
+                with patch.dict(os.environ, {"GARMIN_ACCOUNT_A_API_KEY": "synthetic-key"}), \
+                     patch.object(sync_accounts, "prepare_runtime") as prepare, \
+                     patch.object(sync_accounts, "run_accounts", new_callable=AsyncMock, return_value=0), \
+                     redirect_stdout(io.StringIO()):
+                    self.assertEqual(sync_accounts.main(["--config", str(path), *arguments]), 0)
+                prepare.assert_called_once_with(browser_required=False, backends=expected)
+
+    def test_auth_check_worker_keeps_progress_and_does_not_create_binding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "config.json"
+            path.write_text(json.dumps({"accounts": [personal_account()]}))
+            worker = [sys.executable, "-c", "import os; assert os.environ['GARMIN_PERSONAL_API_KEY'] == 'synthetic-key'"]
+            with patch.dict(os.environ, {"GARMIN_ACCOUNT_A_API_KEY": "synthetic-key"}), \
+                 patch.object(sync_accounts, "DEFAULT_STATE_ROOT", root / "states"), \
+                 patch.object(sync_accounts, "prepare_runtime"), \
+                 patch.object(sync_accounts, "worker_command", return_value=worker), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(sync_accounts.main(["--config", str(path), "--check-auth"]), 0)
+            state = root / "states" / "account_a"
+            self.assertEqual({entry.name for entry in state.iterdir()}, {".lock"})
+            self.assertTrue(sync_accounts.worker_command("--check-auth")[-1].endswith("check_auth.py"))
+
+    def test_missing_personal_key_fails_before_preparing_runtime(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"accounts": [personal_account()]}))
+            with patch.object(sync_accounts, "prepare_runtime") as prepare, \
+                 redirect_stderr(io.StringIO()):
+                self.assertEqual(sync_accounts.main(["--config", str(path)]), 2)
+            prepare.assert_not_called()

@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from requests.exceptions import ConnectionError, HTTPError, SSLError, Timeout
 
-from scripts.garmin import generate_garth_token_browser as browser_token
-from scripts.garmin.generate_garth_token_browser import requires_manual_takeover
+from scripts.garmin.cn import generate_garth_token_browser as browser_token
+from scripts.garmin.cn.generate_garth_token_browser import requires_manual_takeover
 
 
 class FakeLocator:

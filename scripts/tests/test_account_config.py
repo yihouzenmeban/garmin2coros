@@ -193,7 +193,7 @@ class AccountConfigTest(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             data = json.loads(path.read_text())
             for account in data["accounts"]:
-                self.assertEqual(account["garmin"]["password"], "")
+                self.assertEqual(account["garmin"].get("password", ""), "")
                 self.assertEqual(account["coros"]["password"], "")
             original = path.read_bytes()
             with self.assertRaises(FileExistsError):

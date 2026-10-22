@@ -47,12 +47,14 @@ def load_sync_config(
     return {key: values.get(key) or default for key, default in defaults.items()}
 
 
-def dispatch_cli(*, sync: bool = False, refresh_token: str | None = None) -> None:
+def dispatch_cli(*, sync: bool = False, refresh_token: str | None = None, check_auth: bool = False) -> None:
     if os.environ.get("SYNC_ACCOUNT_WORKER") == "1":
         if not os.environ.get("SYNC_ACCOUNT_ID"):
             raise ValueError("账号子进程缺少 SYNC_ACCOUNT_ID。")
         return
     arguments = []
+    if check_auth:
+        arguments.append("--check-auth")
     if sync and not any(mode in sys.argv for mode in ("--headless-only", "--browser-only")):
         arguments.append("--headless-only")
     if refresh_token:

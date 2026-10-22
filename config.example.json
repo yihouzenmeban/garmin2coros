@@ -10,14 +10,14 @@
     {
       "id": "account_a",
       "enabled": true,
-      "garmin": {"email": "", "password": "", "token_salt": "", "domain": "COM"},
+      "garmin": {"domain": "COM", "backend": "personal_api", "email": "", "api_key_env": "GARMIN_ACCOUNT_A_API_KEY"},
       "coros": {"email": "", "password": ""},
       "options": {}
     },
     {
       "id": "account_b",
       "enabled": false,
-      "garmin": {"email": "", "password": "", "token_salt": "", "domain": "COM"},
+      "garmin": {"domain": "CN", "backend": "garth", "email": "", "password": "", "token_salt": ""},
       "coros": {"email": "", "password": ""},
       "options": {}
     }

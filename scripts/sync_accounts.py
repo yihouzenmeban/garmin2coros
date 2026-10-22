@@ -44,6 +44,8 @@ def log(message: str, stream: TextIO | None = None) -> None:
 
 
 def worker_command(mode: str, refresh_token: str | None = None) -> list[str]:
+    if mode == "--check-auth":
+        return [sys.executable, str(PROJECT_ROOT / "scripts" / "garmin" / "check_auth.py")]
     if refresh_token:
         script = "generate_garth_token_browser.py" if refresh_token == "browser" else "generate_garth_token.py"
         return [sys.executable, str(PROJECT_ROOT / "scripts" / "garmin" / script)]
@@ -55,7 +57,7 @@ def redact(line: str, env: dict[str, str]) -> str:
     for key, value in env.items():
         if not value:
             continue
-        if key in {"GARMIN_EMAIL", "GARMIN_PASSWORD", "GARMIN_TOKEN_SALT", "COROS_EMAIL", "COROS_PASSWORD"}:
+        if key in {"GARMIN_EMAIL", "GARMIN_PASSWORD", "GARMIN_TOKEN_SALT", "COROS_EMAIL", "COROS_PASSWORD", "GARMIN_PERSONAL_API_KEY"}:
             private.append(value)
         elif key.lower().endswith("proxy"):
             private.append(value)
@@ -69,7 +71,7 @@ def redact(line: str, env: dict[str, str]) -> str:
         line = line.replace(value, "[REDACTED]")
     line = re.sub(r"[\w.+-]+@[\w.-]+", "[REDACTED]", line)
     return re.sub(
-        r"(?i)((?:[\w-]*token[\w-]*|password|secret|authorization|email|username)[\"']?\s*[:=]\s*).+",
+        r"(?i)((?:[\w-]*token[\w-]*|api[_-]?key|password|secret|authorization|email|username)[\"']?\s*[:=]\s*).+",
         r"\1[REDACTED]", line,
     )
 
@@ -154,9 +156,10 @@ async def run_accounts(
     async def run_account(account: Account) -> int:
         async with semaphore:
             started = time.monotonic()
-            log(f"[{account.id}] 开始 Garmin → COROS")
+            operation = "Garmin 认证检查" if mode == "--check-auth" else "Garmin → COROS"
+            log(f"[{account.id}] 开始 {operation}")
             try:
-                with lock_state(account, DEFAULT_STATE_ROOT):
+                with lock_state(account, DEFAULT_STATE_ROOT, bind=mode != "--check-auth"):
                     exit_code = await run_worker(account, mode, refresh_token, interactive)
             except Exception as error:
                 exit_code = 1
@@ -175,7 +178,8 @@ async def run_accounts(
         raise
     succeeded = sum(code == 0 for code in results)
     failed = len(accounts) - succeeded
-    log(f"同步汇总：成功 {succeeded} 组，失败 {failed} 组")
+    label = "认证检查汇总" if mode == "--check-auth" else "同步汇总"
+    log(f"{label}：成功 {succeeded} 组，失败 {failed} 组")
     return 1 if failed else 0
 
 
@@ -203,6 +207,7 @@ def parser() -> argparse.ArgumentParser:
     action.add_argument("--init-config", action="store_true", help="创建权限为 0600 的多账号配置，不覆盖已有文件")
     action.add_argument("--migrate-legacy", metavar="ID", help="迁移旧账号配置和进度到指定组，私有归档旧配置，不执行同步")
     action.add_argument("--refresh-token", choices=("browser", "password"), help="仅为所选组刷新 token，不同步运动")
+    action.add_argument("--check-auth", action="store_true", help="验证 Garmin 认证并读取最近一条运动，不执行同步")
     result.add_argument("--legacy-config", help="仅迁移时指定旧环境配置文件")
     return result
 
@@ -233,10 +238,23 @@ def main(argv: list[str] | None = None) -> int:
         selected = [account for account in accounts if account.enabled and (not selected_id or account.id == selected_id)]
         if not selected:
             raise ValueError("没有可运行的账号组，或指定组不存在/未启用。")
+        if arguments.check_auth and arguments.browser_only:
+            raise ValueError("--check-auth 不能与 --browser-only 同时使用。")
+        for account in selected:
+            if account.env.get("GARMIN_BACKEND") == "personal_api":
+                if arguments.browser_only or arguments.refresh_token:
+                    raise ValueError(f"{account.id}: personal_api 不支持浏览器或密码刷新；请使用 --check-auth。")
+                worker_environment(account)
         mode = "--headless-only" if arguments.headless_only else "--browser-only" if arguments.browser_only else "default"
+        if arguments.check_auth:
+            mode = "--check-auth"
         selected = [replace(account, env={**account.env, "SYNC_FULL_SCAN": "1" if arguments.full_scan else "0"})
                     for account in selected]
-        prepare_runtime(browser_required=False)
+        backends = {account.env.get("GARMIN_BACKEND", "garth") for account in selected}
+        if backends == {"garth"}:
+            prepare_runtime(browser_required=False)
+        else:
+            prepare_runtime(browser_required=False, backends=backends)
         return asyncio.run(run_accounts(selected, mode, arguments.refresh_token, arguments.jobs))
     except FileExistsError:
         print("配置已存在，未覆盖。", file=sys.stderr)

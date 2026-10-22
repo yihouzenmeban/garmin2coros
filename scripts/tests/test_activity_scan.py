@@ -15,32 +15,32 @@ class ActivityScanTest(unittest.TestCase):
         return client
 
     def test_incremental_scan_stops_after_two_known_pages(self):
-        known = set(range(200))
-        pages = [[{"activityId": i} for i in range(100)], [{"activityId": i} for i in range(100, 200)]]
+        known = set(range(1, 201))
+        pages = [[{"activityId": i + 1} for i in range(100)], [{"activityId": i + 1} for i in range(100, 200)]]
         client = self.garmin(pages)
         self.assertEqual(len(client.getAllActivities(known_ids=known)), 200)
         self.assertEqual(client.getActivities.call_count, 2)
 
     def test_new_activity_resets_known_page_boundary(self):
-        known = set(range(400))
-        pages = [[{"activityId": i} for i in range(100)],
-                 [{"activityId": 999}] + [{"activityId": i} for i in range(101, 200)],
-                 [{"activityId": i} for i in range(200, 300)],
-                 [{"activityId": i} for i in range(300, 400)]]
+        known = set(range(1, 401))
+        pages = [[{"activityId": i + 1} for i in range(100)],
+                 [{"activityId": 999}] + [{"activityId": i + 1} for i in range(101, 200)],
+                 [{"activityId": i + 1} for i in range(200, 300)],
+                 [{"activityId": i + 1} for i in range(300, 400)]]
         client = self.garmin(pages)
         result = client.getAllActivities(known_ids=known)
         self.assertIn({"activityId": 999}, result)
         self.assertEqual(client.getActivities.call_count, 4)
 
     def test_full_scan_finds_older_imports_beyond_incremental_window(self):
-        pages = [[{"activityId": i} for i in range(100)],
-                 [{"activityId": i} for i in range(100, 200)], [{"activityId": 999}]]
+        pages = [[{"activityId": i + 1} for i in range(100)],
+                 [{"activityId": i + 1} for i in range(100, 200)], [{"activityId": 999}]]
         client = self.garmin(pages, newest=6)
         self.assertEqual(client.getAllActivities(known_ids=set(range(200)), full_scan=True)[-1], {"activityId": 999})
         self.assertEqual(client.getActivities.call_count, 3)
 
     def test_newest_limit_is_honored_without_overfetching(self):
-        client = self.garmin([[{"activityId": i} for i in range(6)]], newest=6)
+        client = self.garmin([[{"activityId": i + 1} for i in range(6)]], newest=6)
         self.assertEqual(len(client.getAllActivities()), 6)
         client.getActivities.assert_called_once_with(start=0, limit=6)
 

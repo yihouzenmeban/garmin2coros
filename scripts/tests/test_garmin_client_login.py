@@ -6,7 +6,7 @@ import threading
 from requests.exceptions import SSLError, Timeout
 from unittest.mock import Mock, PropertyMock, call, patch
 
-from scripts.garmin import garmin_client
+from scripts.garmin.cn import garth_backend as garmin_client
 
 
 class GarminClientLoginTest(unittest.TestCase):
@@ -32,7 +32,7 @@ class GarminClientLoginTest(unittest.TestCase):
         self.write_token = self.start_patch(
             patch.object(garmin_client, "write_encrypted_token")
         )
-        self.client = garmin_client.GarminClient(
+        self.client = garmin_client.GarthBackend(
             "test@example.invalid",
             "test-password",
             "COM",
@@ -96,7 +96,7 @@ class GarminClientLoginTest(unittest.TestCase):
         self.has_token.return_value = False
         with patch.dict(os.environ, {"GARMIN_LOGIN_MODE": "browser"}):
             with patch(
-                "scripts.garmin.generate_garth_token_browser.generate_token_via_browser",
+                "scripts.garmin.cn.generate_garth_token_browser.generate_token_via_browser",
                 side_effect=garmin_client.GarminNoLoginException("Browser login failed"),
             ):
                 with self.assertRaisesRegex(
