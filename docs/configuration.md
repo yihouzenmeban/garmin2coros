@@ -1,7 +1,8 @@
 # 配置与运行参考
 
 只维护一套多账号 JSON：单账号也是 `accounts` 中的一组。
-空凭据模板 `config.example.json` 可提交；本地 `config.local.json` 已忽略，权限为 `0600`。
+空凭据模板 `config.example.json` 可提交；本地 `config.local.json` 已忽略。
+初始化创建的配置文件权限为 `0600`；读取时不检查或修正权限，自行复制或创建的文件需自行确认权限。
 普通运行不读取旧 `.env` 或单账号登录环境变量；Personal API Key 默认直接填写在 JSON 中。
 配置缺失、损坏或凭据不完整时直接报错，不自动回退。
 
@@ -45,13 +46,25 @@
   例如 `GARMIN_ACCOUNT_A_API_KEY`。使用 `api_key` 时无需设置环境变量。
 - `garth`：填写 `password`、`token_salt`，保留现有 `COM` / `CN` 支持。
 - `coros`：`email`、`password`。
-- `defaults` / 每组 `options`：公共与组内参数；组内值优先，不允许放账号密码。
-  支持 `GARMIN_NEWEST_NUM`（非负整数）、`GARMIN_LOGIN_MODE`（`browser` 或 `password`）、
-  `GARMIN_BROWSER_TIMEOUT_SECONDS`（正整数）、浏览器布尔参数及 HTTP/HTTPS/NO_PROXY 参数。
-  `SYNC_UPLOAD_WORKERS`、`SYNC_DOWNLOAD_WORKERS` 为 1–8 的整数，默认均为 4。
-  前者控制 Garmin→COROS 同时处理的活动数，后者限制其中的下载并发数。
-  `GARMIN_NEWEST_NUM` 为 0 时不限制扫描数量，正整数限制 Garmin 扫描窗口；
-  数据库中已发现的待同步和失败记录仍会重试，`--full-scan` 忽略此数量限制。
+- `defaults` / 每组 `options`：公共与组内参数；配置合并时组内值优先，不允许放账号密码。
+  支持的参数如下，浏览器布尔参数还受运行模式控制。
+
+| 参数 | 类型与作用 |
+| --- | --- |
+| `GARMIN_NEWEST_NUM` | 非负整数，默认 0；0 不限制扫描数量，正整数限制扫描窗口；`--full-scan` 忽略此限制 |
+| `GARMIN_LOGIN_MODE` | `browser`（默认）或 `password`；Garth 无可用会话或 token 时的登录方式；兼容空字符串，按密码方式处理 |
+| `GARMIN_BROWSER_TIMEOUT_SECONDS` | 正整数，默认 180；浏览器登录超时秒数 |
+| `GARMIN_BROWSER_HEADLESS` | 布尔值，控制浏览器是否无头运行；覆盖规则见下文 |
+| `GARMIN_BROWSER_CI_MODE` | 布尔值，控制遇到验证码或 MFA 时是否直接失败、不等待人工接管；覆盖规则见下文 |
+| `SYNC_UPLOAD_WORKERS` | 1–8 的整数，默认 4；同时处理的活动数 |
+| `SYNC_DOWNLOAD_WORKERS` | 1–8 的整数，默认 4；限制上述活动中的下载并发数 |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | 字符串，也接受对应的小写名称；覆盖系统代理，空字符串取消对应变量的继承 |
+
+扫描数量限制不影响数据库中已发现的待同步和失败记录，具体见下文扫描与批次规则。
+同步 worker 在同步阶段将两个浏览器布尔参数均设为 `true`；默认模式认证失败后的可见浏览器恢复，
+以及 `--browser-only` 的前置刷新，均设为 `false`。
+`--refresh-token browser` 默认也将两者设为 `false`，组合 `--headless-only` 时设为 `true`。
+`--check-auth` 沿用合并后的浏览器配置；组合的 `--headless-only` 不会改写这两个值。
 
 固定从 Garmin 同步到 COROS，无需配置方向。现有 JSON 中的 `direction: "garmin_to_coros"`
 仍可读取，其他方向值会报错，需先确认配置。
@@ -106,7 +119,7 @@ Key 自身到期或撤销后需要在 Connect 中重新创建；不会回退到�
 | --- | --- |
 | `--account ID` | 只处理指定的已启用账号组 |
 | `--jobs N` | 账号组并发数，默认 4；设为 1 时逐组处理 |
-| `--headless-only` | 不弹浏览器 |
+| `--headless-only` | 同步或刷新 token 时不打开可见浏览器，仍可运行无头浏览器；认证检查的覆盖规则见上文 |
 | `--browser-only` | 仅 Garth：先使用可见浏览器刷新 token，再同步 |
 | `--refresh-token browser` / `password` | 仅 Garth：刷新 token，不同步运动 |
 | `--check-auth` | 检查 Garmin 认证和最近一条运动，不执行同步 |
@@ -114,8 +127,10 @@ Key 自身到期或撤销后需要在 Connect 中重新创建；不会回退到�
 | `--config PATH` | 指定账号 JSON 文件 |
 | `--list` | 只列组 id、启停状态和固定同步方向，不输出凭据 |
 
-`--headless-only` 与 `--browser-only` 互斥。默认运行方式见 README；
-网络、OSS 或 COROS 错误直接返回失败并保留进度，不触发 Garmin 浏览器登录。
+`--headless-only` 与 `--browser-only` 互斥。Garth 默认先恢复会话或加密 token；不可用时按
+`GARMIN_LOGIN_MODE` 登录，浏览器方式在同步阶段使用无头 Chromium。
+默认模式仍发生 Garmin 认证失败时，worker 打开可见浏览器刷新并重试一次；`--headless-only` 禁用该恢复。
+网络、OSS 或 COROS 错误直接返回失败并保留进度，不触发 Garmin 浏览器恢复。
 Personal API 不执行浏览器回退。所选账号中包含 Personal API 时，`--browser-only` 或
 `--refresh-token` 会在启动前报错；请用 `--account` 单独选择 Garth 账号。
 `--check-auth` 不能与 `--browser-only`、刷新 token、初始化、迁移或 `--list` 同时使用。
@@ -145,14 +160,12 @@ Garmin 认证失败允许浏览器恢复后立即重试；`--full-scan` 只扩�
 旧数据库首次使用时自动升级，重复运动合并为一条，已有成功状态优先保留。
 有效 ZIP 缓存在失败时保留，下次校验后复用；导入和数据库记账成功后删除，损坏缓存重新下载。
 
-Shell 仅定位 Python 并转发参数；Python 调度器直接启动单账号 worker。
-worker 将传入值转为类型化配置，同步服务通过参数接收账号路径和选项。
-
 启动时按所选账号的后端集中检查 Python 包。`requirements.txt` 是公共依赖，
 `requirements-garmin-legacy.txt` 包含公共依赖及 Garth 专用依赖。
 纯 Personal API 运行不导入或安装 Garth、requests-oauthlib、Playwright 或 Chromium。
-普通同步与密码方式刷新 token 不检查或启动 Chromium。
-仅在实际需要浏览器登录时检查 Playwright 和 Chromium，缺失时安装；
+调度器启动时不检查 Chromium；Garth 实际进入浏览器登录时才检查 Playwright 和 Chromium，缺失时安装。
+因此普通同步或 `--headless-only` 在没有可用会话或 token、且登录方式为 `browser` 时也会准备浏览器。
+密码方式刷新 token 不检查或启动 Chromium。
 有待同步记录时才加载 COROS 所在地区的上传 SDK。
 
 日志显示准备、模块加载、各账号及同步阶段耗时。并发阶段的“累计”是各任务耗时之和，

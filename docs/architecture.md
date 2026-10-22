@@ -13,7 +13,6 @@ run_sync.sh → sync_accounts.py → worker.py → sync/service.py
 
 `run_sync.sh` 只选择解释器并转发参数。调度器读取多账号 JSON、校验所选账号、准备依赖，
 持有账号状态锁并启动独立 worker；凭据通过该组的子进程环境传递，日志统一脱敏。
-API Key 可直接填写在本地 JSON，环境变量引用只是兼容选项。
 
 `worker_config.py` 在进程边界将传入值转换为 `WorkerSettings`，包含 Garmin、COROS、
 同步选项和 `StatePaths`。业务层接收配置对象，状态目录不依赖模块导入时的环境。
@@ -26,9 +25,9 @@ API Key 可直接填写在本地 JSON，环境变量引用只是兼容选项。
 缓存校验通过不代表 COROS 已接受该运动，导入结果仍由 COROS 客户端判断。
 
 `sync/repository.py` 使用显式数据库路径，集中处理建表、旧结构升级、去重和任务状态。
-`activity_id` 有唯一索引，重复旧记录中成功状态优先；新任务与到期重试各保留半批额度。
-单次最多处理 1000 条，首次失败允许立即重试，连续失败指数退避，最长 24 小时。
-认证恢复可立即重试；扫描检查点与上传状态独立。
+`activity_id` 有唯一索引，重复旧记录中成功状态优先；批次在新任务与到期重试之间分配额度，
+连续失败指数退避，Garmin 认证恢复允许立即重试。扫描检查点与上传状态独立。
+扫描周期、批次配额和退避时间见 [配置指南](configuration.md#扫描与启动)。
 
 Garmin 工厂统一创建后端，`GarminClient` 负责公共分页，后端接口只涉及认证、列举和下载。
 `com/` 使用 Personal API；`cn/` 使用 Garth，并兼容旧国际区 Garth 配置。

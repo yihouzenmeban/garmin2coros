@@ -9,13 +9,12 @@
 - `scripts/sync/`：同步编排、单条运动传输、下载缓存、任务状态与重试队列。
 - `scripts/garmin/`：认证与运动下载；`scripts/coros/`：登录、对象存储上传与导入编排。
 - `scripts/garmin/com/`：国际区 Personal API；`scripts/garmin/cn/`：Garth 认证与下载，兼容旧国际区配置。
-  公共后端接口、工厂和分页扫描保留在 `scripts/garmin/`。
-- `scripts/garmin/cn/browser_login.py`：浏览器交互；`oauth.py`：OAuth 交换；token 生成入口负责落盘。
 - `scripts/oss/`：区域上传；`scripts/utils/`：通用工具。
 - `scripts/account_config.py`、`scripts/account_state.py`：配置与账号状态管理。
 - `scripts/tests/`：离线测试；`docs/`：配置与排障文档。
 
-安装与基本运行见 [README](README.md)，完整配置见 [配置指南](docs/configuration.md)。
+安装与基本运行见 [README](README.md)，完整配置见 [配置指南](docs/configuration.md)，
+模块职责与调用关系见 [架构说明](docs/architecture.md)。
 
 ## 开发与验证
 
@@ -49,7 +48,7 @@ bash -n run_sync.sh
 相关验证，只暂存本任务的文件或代码块。每次修改文件的任务都应以 Git 提交结束；
 只读任务或无文件改动时不创建空提交。
 
-提交到当前分支（目前为 `main`），沿用 Conventional Commits 类型前缀和中文说明，
+提交到当前分支，沿用 Conventional Commits 类型前缀和中文说明，
 例如 `docs: 整理仓库文档`。未经明确要求，不推送或改写历史。合并请求说明问题、改动后行为、
 验证结果及相关 issue；任务完成时报告文件列表、验证结果和提交哈希。
 
