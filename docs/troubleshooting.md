@@ -3,7 +3,8 @@
 ## Personal API Key 或访问令牌失败
 
 先运行 `./run_sync.sh --account account_a --check-auth`，核对本组 `backend`、`domain`
-和 `api_key_env`。Key 必须设置在启动进程的环境中，环境变量名与 JSON 完全一致。
+和 `api_key`。Key 直接填写在本组 `garmin.api_key` 中，无需设置环境变量。
+若沿用 `api_key_env`，则必须在启动进程的环境中设置对应变量；两种来源不能同时填写。
 
 令牌接口返回 400 / 401 / 403 / 404 时，检查 Key 是否失效、被撤销或来自其他区域；
 当前仅支持国际区 Personal API。国际区入口为 `personal.connectapi.garmin.com`。

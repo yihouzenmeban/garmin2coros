@@ -22,6 +22,59 @@ def personal_account(account_id="account_a"):
 
 
 class PersonalApiIntegrationTest(unittest.TestCase):
+    def test_json_keys_are_isolated_and_override_unrelated_parent_credentials(self):
+        groups = [personal_account(), personal_account("account_b")]
+        for index, group in enumerate(groups):
+            del group["garmin"]["api_key_env"]
+            group["garmin"]["api_key"] = f"synthetic-json-key-{'ab'[index]}"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"accounts": groups}))
+            accounts = account_config.load_accounts(path, env={})
+        for index, account in enumerate(accounts):
+            env = account_config.worker_environment(account, {
+                "GARMIN_PERSONAL_API_KEY": "synthetic-wrong-key",
+                "GARMIN_OTHER_API_KEY": "synthetic-other-key",
+            })
+            key = f"synthetic-json-key-{'ab'[index]}"
+            self.assertEqual(env["GARMIN_PERSONAL_API_KEY"], key)
+            self.assertNotIn("GARMIN_OTHER_API_KEY", env)
+            self.assertNotIn(key, repr(account))
+            self.assertNotIn(key, sync_accounts.redact(key, env))
+
+    def test_json_key_validation_hides_values_and_rejects_conflicting_sources(self):
+        for value in (None, 123, True, [], " ", "synthetic-private-key\n"):
+            data = personal_account()
+            del data["garmin"]["api_key_env"]
+            data["garmin"]["api_key"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError) as raised:
+                account_config.parse_config({"accounts": [data]})
+            self.assertNotIn("synthetic-private-key", str(raised.exception))
+        data = personal_account()
+        data["garmin"]["api_key"] = "synthetic-private-key"
+        with self.assertRaisesRegex(ValueError, "同时"):
+            account_config.parse_config({"accounts": [data]})
+        data = account_data()
+        data["garmin"]["api_key"] = "synthetic-private-key"
+        with self.assertRaises(ValueError):
+            account_config.parse_config({"accounts": [data]})
+
+    def test_json_key_survives_private_initialization_and_rotation_keeps_binding(self):
+        data = personal_account()
+        del data["garmin"]["api_key_env"]
+        data["garmin"]["api_key"] = "synthetic-json-key"
+        profile = account_config.parse_config({"accounts": [data]})[0]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            account_config.initialize_config(path, seed=profile)
+            loaded = account_config.load_accounts(path, env={})[0]
+            self.assertEqual(loaded.env, profile.env)
+            self.assertEqual(json.loads(path.read_text())["accounts"][0]["garmin"]["api_key"], "synthetic-json-key")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        data["garmin"]["api_key"] = "synthetic-rotated-key"
+        rotated = account_config.parse_config({"accounts": [data]})[0]
+        self.assertEqual(account_state.binding(profile), account_state.binding(rotated))
+
     def test_personal_config_resolves_only_selected_key_into_worker(self):
         accounts = account_config.parse_config({"accounts": [personal_account(), personal_account("account_b")]})
         parent = {"PATH": os.defpath, "GARMIN_ACCOUNT_A_API_KEY": "synthetic-key-a",
@@ -159,14 +212,19 @@ client.close_downloads()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "config.json"
-            path.write_text(json.dumps({"accounts": [personal_account()]}))
-            worker = [sys.executable, "-c", "import os; assert os.environ['GARMIN_PERSONAL_API_KEY'] == 'synthetic-key'"]
-            with patch.dict(os.environ, {"GARMIN_ACCOUNT_A_API_KEY": "synthetic-key"}), \
+            data = personal_account()
+            del data["garmin"]["api_key_env"]
+            data["garmin"]["api_key"] = "synthetic-key"
+            path.write_text(json.dumps({"accounts": [data]}))
+            worker = [sys.executable, "-c", "import os; print(os.environ['GARMIN_PERSONAL_API_KEY'])"]
+            with patch.dict(os.environ, {"PATH": os.defpath}, clear=True), \
                  patch.object(sync_accounts, "DEFAULT_STATE_ROOT", root / "states"), \
                  patch.object(sync_accounts, "prepare_runtime"), \
                  patch.object(sync_accounts, "worker_command", return_value=worker), \
-                 redirect_stdout(io.StringIO()):
+                 redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(sync_accounts.main(["--config", str(path), "--check-auth"]), 0)
+            self.assertIn("[REDACTED]", output.getvalue())
+            self.assertNotIn("synthetic-key", output.getvalue())
             state = root / "states" / "account_a"
             self.assertEqual({entry.name for entry in state.iterdir()}, {".lock"})
             self.assertTrue(sync_accounts.worker_command("--check-auth")[-1].endswith("check_auth.py"))

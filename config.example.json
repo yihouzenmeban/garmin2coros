@@ -10,7 +10,7 @@
     {
       "id": "account_a",
       "enabled": true,
-      "garmin": {"domain": "COM", "backend": "personal_api", "email": "", "api_key_env": "GARMIN_ACCOUNT_A_API_KEY"},
+      "garmin": {"domain": "COM", "backend": "personal_api", "email": "", "api_key": ""},
       "coros": {"email": "", "password": ""},
       "options": {}
     },

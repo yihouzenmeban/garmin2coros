@@ -92,7 +92,7 @@ def parse_config(data: object) -> list[Account]:
         if group.get("direction", "garmin_to_coros") != "garmin_to_coros":
             raise ValueError(f"{account_id}: 仅支持 Garmin → COROS；请确认账号配置中的 direction。")
         garmin = check_fields(group.get("garmin"), {
-            "email", "password", "token_salt", "domain", "backend", "api_key_env",
+            "email", "password", "token_salt", "domain", "backend", "api_key", "api_key_env",
         }, "garmin")
         coros = check_fields(group.get("coros"), {"email", "password"}, "coros")
         domain = garmin.get("domain", "COM")
@@ -104,14 +104,19 @@ def parse_config(data: object) -> list[Account]:
         if backend == "personal_api" and domain != "COM":
             raise ValueError(f"{account_id}: personal_api 当前仅支持 COM 国际区。")
         key_env = garmin.get("api_key_env", "")
+        api_key = garmin.get("api_key", "")
+        if not isinstance(api_key, str) or any(character.isspace() for character in api_key):
+            raise ValueError(f"{account_id}: api_key 必须是无空白字符的字符串。")
         if not isinstance(key_env, str) or (key_env and not re.fullmatch(r"GARMIN_[A-Z0-9_]*API_KEY", key_env)):
             raise ValueError(f"{account_id}: api_key_env 必须是 GARMIN_ 开头、API_KEY 结尾的大写环境变量名。")
-        if enabled and backend == "personal_api" and not key_env:
-            raise ValueError(f"{account_id}: personal_api 必须填写 api_key_env。")
-        if backend == "garth" and key_env:
-            raise ValueError(f"{account_id}: api_key_env 仅适用于 personal_api。")
+        if api_key and key_env:
+            raise ValueError(f"{account_id}: api_key 与 api_key_env 不能同时填写。")
+        if enabled and backend == "personal_api" and not (api_key or key_env):
+            raise ValueError(f"{account_id}: personal_api 必须填写 api_key 或 api_key_env。")
+        if backend == "garth" and (api_key or key_env):
+            raise ValueError(f"{account_id}: api_key / api_key_env 仅适用于 personal_api。")
         values = {"GARMIN_AUTH_DOMAIN": domain, "GARMIN_BACKEND": backend,
-                  "GARMIN_API_KEY_ENV": key_env, "GARMIN_PERSONAL_API_KEY": "", **defaults,
+                  "GARMIN_API_KEY_ENV": key_env, "GARMIN_PERSONAL_API_KEY": api_key, **defaults,
                   **parse_options(group.get("options", {}))}
         for provider, fields in (("GARMIN", garmin), ("COROS", coros)):
             for name in (("email", "password", "token_salt") if provider == "GARMIN" else ("email", "password")):
@@ -157,9 +162,9 @@ def worker_environment(
     values.update(proxies)
     values.update(account.env)
     if account.env.get("GARMIN_BACKEND") == "personal_api":
-        key = source.get(account.env["GARMIN_API_KEY_ENV"], "")
+        key = account.env.get("GARMIN_PERSONAL_API_KEY") or source.get(account.env["GARMIN_API_KEY_ENV"], "")
         if not key.strip() or any(character.isspace() for character in key):
-            raise ValueError(f"{account.id}: Personal API Key 环境变量未设置或包含空白字符。")
+            raise ValueError(f"{account.id}: Personal API Key 未配置或包含空白字符。")
         values["GARMIN_PERSONAL_API_KEY"] = key
     values.update(SYNC_ACCOUNT_WORKER="1")
     values.update(SYNC_ACCOUNT_ID=account.id, SYNC_STATE_ROOT=str(Path(state_root).resolve()))
@@ -179,7 +184,10 @@ def initialize_config(path: str | Path = DEFAULT_CONFIG_FILE, seed: Account | No
             "email": account.env["GARMIN_EMAIL"],
         }
         if group["garmin"]["backend"] == "personal_api":
-            group["garmin"]["api_key_env"] = account.env["GARMIN_API_KEY_ENV"]
+            if account.env.get("GARMIN_API_KEY_ENV"):
+                group["garmin"]["api_key_env"] = account.env["GARMIN_API_KEY_ENV"]
+            else:
+                group["garmin"]["api_key"] = account.env.get("GARMIN_PERSONAL_API_KEY", "")
         else:
             group["garmin"].update(password=account.env["GARMIN_PASSWORD"],
                                    token_salt=account.env["GARMIN_TOKEN_SALT"])

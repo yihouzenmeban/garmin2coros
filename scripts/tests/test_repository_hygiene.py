@@ -36,7 +36,7 @@ class RepositoryHygieneTest(unittest.TestCase):
     def test_multi_account_template_contains_only_empty_credentials(self):
         data = json.loads((PROJECT_ROOT / "config.example.json").read_text())
         for group in data["accounts"]:
-            for provider, fields in (("garmin", ("email", "password", "token_salt")),
+            for provider, fields in (("garmin", ("email", "password", "token_salt", "api_key")),
                                      ("coros", ("email", "password"))):
                 for field in fields:
                     self.assertEqual(group[provider].get(field, ""), "")

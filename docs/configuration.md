@@ -2,7 +2,7 @@
 
 只维护一套多账号 JSON：单账号也是 `accounts` 中的一组。
 空凭据模板 `config.example.json` 可提交；本地 `config.local.json` 已忽略，权限为 `0600`。
-普通运行不读取旧 `.env` 或单账号登录环境变量；Personal API Key 从 JSON 指定的环境变量读取。
+普通运行不读取旧 `.env` 或单账号登录环境变量；Personal API Key 默认直接填写在 JSON 中。
 配置缺失、损坏或凭据不完整时直接报错，不自动回退。
 
 首次安装和初始化见 [README](../README.md)。初始化不覆盖已有文件；
@@ -38,9 +38,11 @@
 - `garmin.domain`：`COM` 或 `CN`。
 - `garmin.backend`：`personal_api` 或 `garth`；旧配置缺省时使用 `garth`，不会自动切换认证方式。
 - `garmin.email`：Garmin 账号邮箱，参与进度绑定；Personal API 不使用它登录或验证 Key 归属。
-- `personal_api`：当前仅支持 `COM`，填写 `api_key_env`，无需 `password` 或 `token_salt`。
+- `personal_api`：当前仅支持 `COM`，将 Key 填入本组 `garmin.api_key`，无需 `password` 或 `token_salt`。
+  Key 必须是无空白字符的字符串，不能放入 `defaults` / `options`。
+- `garmin.api_key_env`：可选的兼容方式，从指定环境变量读取 Key，不能与非空 `api_key` 同时填写。
   环境变量名必须以 `GARMIN_` 开头、以 `API_KEY` 结尾，且仅包含大写字母、数字和下划线，
-  例如 `GARMIN_ACCOUNT_A_API_KEY`。Key 不写入 JSON，也不能放入 `defaults` / `options`。
+  例如 `GARMIN_ACCOUNT_A_API_KEY`。使用 `api_key` 时无需设置环境变量。
 - `garth`：填写 `password`、`token_salt`，保留现有 `COM` / `CN` 支持。
 - `coros`：`email`、`password`。
 - `defaults` / 每组 `options`：公共与组内参数；组内值优先，不允许放账号密码。
@@ -58,7 +60,7 @@ JSON 中双引号与反斜杠按 JSON 规则转义，不执行 shell 展开。
 系统代理可以沿用，也可在 `defaults` / `options` 中覆盖或用空字符串取消。
 组内凭据不能被旧系统账号变量覆盖，子进程不继承全局 `GARTH_TOKEN` / `GARTH_HOME`。
 Personal API 子进程只接收本组 Key；其他 `GARMIN_*API_KEY` 环境变量会被移除。
-`--list` 不解析 Key 值；运行或认证检查时，所选启用账号缺少 Key 会在启动前报错。
+`--list` 不输出 Key；运行或认证检查时，所选启用账号缺少 Key 会在启动前报错。
 
 ## 国际区切换到 Personal API
 
@@ -69,22 +71,21 @@ Personal API 子进程只接收本组 Key；其他 `GARMIN_*API_KEY` 环境变�
   "domain": "COM",
   "backend": "personal_api",
   "email": "your-account@example.invalid",
-  "api_key_env": "GARMIN_ACCOUNT_A_API_KEY"
+  "api_key": ""
 }
 ```
 
 将示例邮箱替换为原配置邮箱。在国际区 [Garmin Connect 设置](https://connect.garmin.com/app/settings/personalApiToken)
-创建 Key，然后在启动脚本的同一终端隐藏输入（Bash / Zsh）：
+创建 Key，将其填入本地 JSON 的 `api_key`，然后运行：
 
 ```bash
-read -rs GARMIN_ACCOUNT_A_API_KEY
-export GARMIN_ACCOUNT_A_API_KEY
 ./run_sync.sh --account account_a --check-auth
 ```
 
-输入 Key 后按回车。检查会读取一条运动并显示 ID，不下载、不上传，也不写入同步进度。
+检查会读取一条运动并显示 ID，不下载、不上传，也不写入同步进度。
 在 Garmin Connect 核对 ID 后运行 `./run_sync.sh --account account_a`。
-环境变量只在当前终端及其子进程中有效；定时任务需在其运行环境中注入 Key。
+直接填写 `api_key` 时，终端和定时任务都读取同一份本地 JSON，无需额外导出 Key。
+若继续使用 `api_key_env`，则需要在终端或定时任务的环境中设置对应变量。
 
 同一账号切换后沿用数据库、失败记录及扫描检查点，原 `garth_token.enc` 保留但不再读取。
 轮换同账号 Key 或修改其环境变量名不改变进度绑定。不要用别人的 Key 复用原进度：

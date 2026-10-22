@@ -12,20 +12,18 @@ python3 -m venv .venv
 ```
 
 编辑生成的 `config.local.json`，按模板填写账号并启用需要同步的组。
-国际区模板使用 `personal_api`，国区模板使用 `garth`。Personal API Key 通过账号配置指定的
-环境变量提供；其他凭据保存在已忽略的本地配置中，`config.example.json` 保持为空凭据模板。
+国际区模板使用 `personal_api`，国区模板使用 `garth`。Personal API Key 直接填写到本组
+`garmin.api_key`，与其他凭据一起保存在已忽略的本地配置中，`config.example.json` 保持为空凭据模板。
 字段说明及旧账号迁移见 [配置指南](docs/configuration.md)。
 
 国际区在 [Garmin Connect](https://connect.garmin.com/app/settings/personalApiToken) 创建个人 Key，
-用隐藏输入设置环境变量（以下语法适用于 Bash / Zsh）：
+填入 `config.local.json` 的 `garmin.api_key`，然后检查认证：
 
 ```bash
-read -rs GARMIN_ACCOUNT_A_API_KEY
-export GARMIN_ACCOUNT_A_API_KEY
 ./run_sync.sh --account account_a --check-auth
 ```
 
-输入 Key 后按回车。无需 Garmin 密码或 token 盐；`garmin.email` 用于关联现有同步进度。
+无需设置环境变量、Garmin 密码或 token 盐；`garmin.email` 用于关联现有同步进度。
 核对检查输出的最近运动 ID 确实属于目标账号后再同步。
 国区和兼容旧配置的 Garth 依赖可单独安装：
 
