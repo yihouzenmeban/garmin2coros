@@ -5,6 +5,8 @@ import threading
 from oss2 import SizedFileAdapter, determine_part_size
 from oss2.models import PartInfo
 from oss.coros_sts_client import fetch_sts_credentials
+from oss.credentials import CredentialManager, UploadSession
+from oss.sts_token_error import StsTokenError
 from utils.http_client_utils import build_http_client
 
 
@@ -29,7 +31,10 @@ class AliOssClient:
         self.client = None
         self._upload_clients = threading.local()
         self.v = v
-        self.initClient()
+        self._clients = []
+        self._clients_lock = threading.Lock()
+        self._credentials = CredentialManager(self.initClient)
+        self._credentials.get()
 
     def initClient(self):
         credients_json = fetch_sts_credentials(
@@ -40,6 +45,8 @@ class AliOssClient:
             region_id=self.region_id,
             version=self.v,
         )
+        if self.client is not None and self.bucket != credients_json["Bucket"]:
+            raise StsTokenError("COROS STS bucket changed during upload; retry the sync.")
         self.bucket = credients_json["Bucket"]
         region = credients_json["Region"]
         if not region.startswith("oss-"):
@@ -53,17 +60,33 @@ class AliOssClient:
 
         auth = oss2.StsAuth(self.access_key_id, self.access_key_secret, self.security_token)
         self.client = oss2.Bucket(auth, f"https://{region}.aliyuncs.com", self.bucket, connect_timeout=30)
+        with self._clients_lock:
+            self._clients.append(self.client)
+        session = UploadSession(self.bucket, self.client)
+        self._upload_clients.session = session
         self._upload_clients.client = self.client
+        return session
 
-    def _upload_client(self):
-        if not hasattr(self._upload_clients, "client"):
-            self._upload_clients.client = oss2.Bucket(
-                self.client.auth, self.client.endpoint, self.bucket, connect_timeout=30,
-            )
+    def _upload_client(self, session):
+        if getattr(self._upload_clients, "session", None) is not session:
+            client = oss2.Bucket(session.client.auth, session.client.endpoint,
+                                 session.bucket, connect_timeout=30)
+            with self._clients_lock:
+                self._clients.append(client)
+            self._upload_clients.client = client
+            self._upload_clients.session = session
         return self._upload_clients.client
-    
+
+    def close(self):
+        for client in self._clients:
+            client.session.session.close()
+        self.req.clear()
+
     def multipart_upload(self, filePath, fileName):
-        client = self._upload_client()
+        return self._credentials.run(lambda session: self._upload(session, filePath, fileName))
+
+    def _upload(self, session, filePath, fileName):
+        client = self._upload_client(session)
         key = f"fit_zip/{fileName}"
         total_size = os.path.getsize(filePath)
         if total_size < 5 * 1024 * 1024:

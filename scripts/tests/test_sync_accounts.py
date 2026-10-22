@@ -292,7 +292,8 @@ class SyncAccountsTest(unittest.TestCase):
     def test_worker_command_preserves_existing_modes_and_never_puts_secrets_in_args(self):
         for mode in ("default", "--headless-only", "--browser-only"):
             command = sync_accounts.worker_command(mode)
-            self.assertEqual(Path(command[1]).name, "run_sync.sh")
+            self.assertEqual(command[0], sys.executable)
+            self.assertEqual(Path(command[1]).name, "worker.py")
             self.assertEqual(command[2:], [] if mode == "default" else [mode])
 
     def test_empty_inline_json_and_missing_explicit_config_fail_closed(self):
@@ -356,62 +357,24 @@ class SyncAccountsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn("--account", result.stdout)
 
-    def test_worker_shell_runs_forward_sync_and_browser_modes_without_real_network(self):
+    def test_worker_shell_forwards_account_and_mode_to_python_worker(self):
         fake_python = self.root / "python"
-        trace = self.root / "trace.jsonl"
+        trace = self.root / "trace.json"
         fake_python.write_text(
             f"#!{sys.executable}\n"
             "import json, os, pathlib, sys\n"
-            "if sys.argv[1] == '-':\n"
-            " sys.stdin.read(); sys.exit(0)\n"
-            "if sys.argv[1] == '-m': sys.exit(0)\n"
-            f"with open({str(trace)!r}, 'a') as output:\n"
-            " output.write(json.dumps({'script': pathlib.Path(sys.argv[1]).name,\n"
-            " 'email': os.environ['GARMIN_EMAIL'],\n"
-            " 'headless': os.environ['GARMIN_BROWSER_HEADLESS'],\n"
-            " 'id': os.environ['SYNC_ACCOUNT_ID']}) + '\\n')\n"
-        )
+            f"pathlib.Path({str(trace)!r}).write_text(json.dumps({{'script': pathlib.Path(sys.argv[1]).name, 'args': sys.argv[2:], 'id': os.environ['SYNC_ACCOUNT_ID']}}))\n")
         fake_python.chmod(0o700)
         profile = account_config.parse_config({"accounts": [account_data()]})[0]
         for mode in ([], ["--headless-only"], ["--browser-only"]):
-            trace.unlink(missing_ok=True)
             env = account_config.worker_environment(profile, {"PATH": os.defpath}, self.state_root)
-            env.update(PYTHON_BIN=str(fake_python))
+            env["PYTHON_BIN"] = str(fake_python)
             result = subprocess.run(["bash", "run_sync.sh", *mode], env=env,
                                     cwd=account_config.runtime_config.PROJECT_ROOT,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
-            calls = [json.loads(line) for line in trace.read_text().splitlines()]
-            self.assertEqual(calls[-1]["script"], "garmin_sync_coros.py")
-            self.assertEqual(calls[-1]["email"], profile.env["GARMIN_EMAIL"])
-            self.assertEqual(calls[-1]["headless"], "1")
-            if mode == ["--browser-only"]:
-                self.assertEqual(calls[0]["script"], "generate_garth_token_browser.py")
-                self.assertEqual(calls[0]["headless"], "0")
-
-    def test_shell_refreshes_only_after_garmin_authentication_failure(self):
-        fake_python = self.root / "python"
-        trace = self.root / "calls.json"
-        fake_python.write_text(
-            f"#!{sys.executable}\n"
-            "import json, os, pathlib, sys\n"
-            f"trace = pathlib.Path({str(trace)!r})\n"
-            "calls = json.loads(trace.read_text()) if trace.exists() else []\n"
-            "calls.append(pathlib.Path(sys.argv[1]).name)\n"
-            "trace.write_text(json.dumps(calls))\n"
-            "sys.exit(int(os.environ['TEST_SYNC_EXIT']) if len(calls) == 1 else 0)\n")
-        fake_python.chmod(0o700)
-        account = account_config.parse_config({"accounts": [account_data()]})[0]
-        for first_exit, expected in ((1, ["garmin_sync_coros.py"]),
-                                     (3, ["garmin_sync_coros.py", "generate_garth_token_browser.py", "garmin_sync_coros.py"])):
-            trace.unlink(missing_ok=True)
-            env = account_config.worker_environment(account, {"PATH": os.defpath}, self.state_root)
-            env.update(PYTHON_BIN=str(fake_python), TEST_SYNC_EXIT=str(first_exit))
-            result = subprocess.run(["bash", "run_sync.sh"], env=env,
-                                    cwd=account_config.runtime_config.PROJECT_ROOT,
-                                    capture_output=True, text=True, timeout=10)
-            self.assertEqual(json.loads(trace.read_text()), expected)
-            self.assertEqual(result.returncode, 1 if first_exit == 1 else 0)
+            call = json.loads(trace.read_text())
+            self.assertEqual(call, {"script": "worker.py", "args": mode, "id": "account_a"})
 
     def test_redaction_covers_encoded_passwords_and_unknown_session_tokens(self):
         env = {"GARMIN_PASSWORD": "fake password+#", "HTTPS_PROXY": "http://user:proxy-pass@proxy.invalid"}

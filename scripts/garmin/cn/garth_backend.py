@@ -149,6 +149,7 @@ class GarthBackend:
                   "GARMIN_TOKEN_SALT": self.token_salt,
               },
               timeout_seconds=int(os.environ.get("GARMIN_BROWSER_TIMEOUT_SECONDS", "300")),
+              token_path=self.token_path,
           )
       except GarminAuthenticationError:
           raise

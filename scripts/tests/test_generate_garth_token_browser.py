@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, Mock, call, patch
 from requests.exceptions import ConnectionError, HTTPError, SSLError, Timeout
 
 from scripts.garmin.cn import generate_garth_token_browser as browser_token
-from scripts.garmin.cn.generate_garth_token_browser import requires_manual_takeover
+from scripts.garmin.cn import browser_login, oauth
+from scripts.garmin.cn.browser_login import requires_manual_takeover
 
 
 class FakeLocator:
@@ -63,11 +64,11 @@ class RequiresManualTakeoverTest(unittest.TestCase):
             now[0] += 4
             return False
 
-        with patch.object(browser_token.time, "monotonic", side_effect=lambda: now[0]), \
-             patch.object(browser_token, "attempt_auto_login", side_effect=slow_login), \
+        with patch.object(browser_login.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(browser_login, "attempt_auto_login", side_effect=slow_login), \
              redirect_stdout(io.StringIO()):
             with self.assertRaises(TimeoutError):
-                browser_token.capture_service_ticket("garmin.com", timeout_seconds=3,
+                browser_login.capture_service_ticket("garmin.com", timeout_seconds=3,
                     playwright_factory=factory, login_email="test@example.invalid", login_password="test-password")
         browser.close.assert_called_once()
         page.wait_for_timeout.assert_not_called()
@@ -79,7 +80,7 @@ class RequiresManualTakeoverTest(unittest.TestCase):
         page = browser.new_context.return_value.new_page.return_value
         page.goto.side_effect = RuntimeError("synthetic-navigation-failure")
         with self.assertRaises(RuntimeError), redirect_stdout(io.StringIO()):
-            browser_token.capture_service_ticket("garmin.com", playwright_factory=factory)
+            browser_login.capture_service_ticket("garmin.com", playwright_factory=factory)
         browser.close.assert_called_once()
 
     def test_playwright_timeout_is_reported_as_a_login_timeout(self):
@@ -90,7 +91,7 @@ class RequiresManualTakeoverTest(unittest.TestCase):
         page = browser.new_context.return_value.new_page.return_value
         page.goto.side_effect = PlaywrightTimeoutError("synthetic-private-value")
         with self.assertRaises(TimeoutError) as raised, redirect_stdout(io.StringIO()):
-            browser_token.capture_service_ticket("garmin.com", playwright_factory=factory)
+            browser_login.capture_service_ticket("garmin.com", playwright_factory=factory)
         self.assertNotIn("synthetic-private-value", str(raised.exception))
         browser.close.assert_called_once()
 
@@ -119,7 +120,7 @@ class OAuthConsumerTest(unittest.TestCase):
             "consumer_secret": "test-consumer-secret",
         }
         self.http_get = Mock(return_value=self.response())
-        sleep_patch = patch.object(browser_token.time, "sleep")
+        sleep_patch = patch.object(oauth.time, "sleep")
         self.sleep = sleep_patch.start()
         self.addCleanup(sleep_patch.stop)
         self.factory = MagicMock()
@@ -142,7 +143,7 @@ class OAuthConsumerTest(unittest.TestCase):
     def fetch(self):
         output = io.StringIO()
         with redirect_stdout(output):
-            result = browser_token.get_oauth_consumer(
+            result = oauth.get_oauth_consumer(
                 self.http_get, playwright_factory=self.factory,
             )
         self.assertNotIn("test-proxy-password", output.getvalue())
@@ -151,7 +152,7 @@ class OAuthConsumerTest(unittest.TestCase):
 
     def test_success_validates_response_and_does_not_start_browser(self):
         self.assertEqual(self.fetch(), self.consumer)
-        self.http_get.assert_called_once_with(browser_token.OAUTH_CONSUMER_URL, timeout=10)
+        self.http_get.assert_called_once_with(oauth.OAUTH_CONSUMER_URL, timeout=10)
         self.http_get.return_value.close.assert_called_once_with()
         self.factory.assert_not_called()
         self.sleep.assert_not_called()
@@ -185,7 +186,7 @@ class OAuthConsumerTest(unittest.TestCase):
 
     def test_exhausted_tls_retries_use_headless_browser_with_group_proxy(self):
         self.http_get.side_effect = SSLError("test-proxy-password")
-        with patch.dict(browser_token.os.environ, {
+        with patch.dict(browser_login.os.environ, {
             "GARMIN_BROWSER_HEADLESS": "0",
             "HTTPS_PROXY": "http://127.0.0.1:17890",
         }, clear=True):
@@ -198,7 +199,7 @@ class OAuthConsumerTest(unittest.TestCase):
         )
         self.browser.new_page.assert_called_once_with()
         self.page.goto.assert_called_once_with(
-            browser_token.OAUTH_CONSUMER_URL, wait_until="domcontentloaded", timeout=10000,
+            oauth.OAUTH_CONSUMER_URL, wait_until="domcontentloaded", timeout=10000,
         )
         self.browser.close.assert_called_once_with()
 
@@ -345,6 +346,7 @@ class BrowserTokenPreflightTest(unittest.TestCase):
 
         result = browser_token.generate_token_via_browser(
             runtime=self.runtime, env=self.env, playwright_factory=factory,
+            token_path=self.token_path.with_name("selected-account.enc"),
         )
 
         self.assertEqual(events, ["consumer", "login"])
@@ -352,6 +354,8 @@ class BrowserTokenPreflightTest(unittest.TestCase):
         self.assertEqual(oauth1.call_args.kwargs["consumer"], consumer)
         self.assertEqual(oauth2.call_args.kwargs["consumer"], consumer)
         self.runtime["write_encrypted_token"].assert_called_once()
+        self.assertEqual(self.runtime["write_encrypted_token"].call_args.args[0],
+                         str(self.token_path.with_name("selected-account.enc")))
         self.assertEqual(result["login_mode"], "browser")
         self.prepare.assert_not_called()
 

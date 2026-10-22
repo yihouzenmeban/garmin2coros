@@ -51,7 +51,7 @@ def maybe_reexec_with_project_venv() -> None:
     os.environ["GARMIN_SKIP_VENV_REEXEC"] = "1"
     os.execv(
         str(project_python),
-        [str(project_python), os.path.abspath(__file__), *sys.argv[1:]],
+        [str(project_python), str(PROJECT_ROOT / "scripts" / "garmin" / "generate_garth_token.py"), *sys.argv[1:]],
     )
 
 

@@ -1,0 +1,78 @@
+import io
+import os
+from contextlib import redirect_stdout
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts import worker
+from scripts.worker_config import load_worker_settings
+
+
+class WorkerTest(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(os.environ, {})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def settings(self, **overrides):
+        env = {"SYNC_ACCOUNT_WORKER": "1", "SYNC_ACCOUNT_ID": "account_a",
+               "GARMIN_BACKEND": "garth", "GARMIN_AUTH_DOMAIN": "CN",
+               "GARMIN_EMAIL": "synthetic@example.invalid", "GARMIN_PASSWORD": "synthetic-password",
+               "GARMIN_TOKEN_SALT": "synthetic-salt", "COROS_EMAIL": "synthetic@example.invalid",
+               "COROS_PASSWORD": "synthetic-password", **overrides}
+        return load_worker_settings(env)
+
+    def test_settings_are_typed_account_scoped_and_do_not_print_credentials(self):
+        settings = self.settings(SYNC_STATE_ROOT="/tmp/synthetic-state", GARMIN_NEWEST_NUM="6",
+                                 SYNC_DOWNLOAD_WORKERS="2", SYNC_FULL_SCAN="1")
+        self.assertEqual(settings.paths.state_dir, Path("/tmp/synthetic-state/account_a").resolve())
+        self.assertEqual(settings.garmin.newest_num, 6)
+        self.assertEqual(settings.options.download_workers, 2)
+        self.assertTrue(settings.options.full_scan)
+        self.assertNotIn("synthetic-password", repr(settings))
+        self.assertNotIn("synthetic@example.invalid", repr(settings))
+
+    def test_only_garth_auth_failure_triggers_browser_then_one_retry(self):
+        sync = Mock(side_effect=[3, 0])
+        refresh = Mock(return_value=0)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(worker.run(self.settings(), "default", sync=sync, refresh=refresh), 0)
+        self.assertEqual(sync.call_count, 2)
+        refresh.assert_called_once()
+        self.assertEqual(refresh.call_args.kwargs["headless"], False)
+
+    def test_personal_api_headless_and_other_failures_never_open_browser(self):
+        cases = [(self.settings(), "default", 1), (self.settings(), "--headless-only", 3),
+                 (self.settings(GARMIN_BACKEND="personal_api", GARMIN_AUTH_DOMAIN="COM",
+                                GARMIN_PERSONAL_API_KEY="synthetic-key"), "default", 3)]
+        for settings, mode, result in cases:
+            sync, refresh = Mock(return_value=result), Mock()
+            self.assertEqual(worker.run(settings, mode, sync=sync, refresh=refresh), result)
+            sync.assert_called_once()
+            refresh.assert_not_called()
+
+    def test_browser_mode_refresh_failure_stops_before_sync(self):
+        sync, refresh = Mock(), Mock(return_value=1)
+        self.assertEqual(worker.run(self.settings(), "--browser-only", sync=sync, refresh=refresh), 1)
+        sync.assert_not_called()
+
+    def test_browser_refresh_reloads_the_selected_account_token_in_memory(self):
+        from scripts.garmin import garmin_sync_coros
+
+        settings = self.settings()
+        with patch("garmin.cn.generate_garth_token_browser.generate_token_via_browser") as generate, \
+             patch("garmin.cn.garth_auth.load_garth") as load, \
+             patch("garmin.cn.garth_token_store.read_encrypted_token", return_value="refreshed-synthetic-token") as read:
+            self.assertEqual(worker.refresh_in_browser(settings, headless=False), 0)
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.kwargs["token_path"], settings.paths.token_file)
+        self.assertEqual(generate.call_args.kwargs["env"]["GARMIN_EMAIL"], settings.garmin.email)
+        read.assert_called_once_with(str(settings.paths.token_file), settings.garmin.token_salt)
+        load.return_value.client.loads.assert_called_once_with("refreshed-synthetic-token")
+
+    def test_malformed_worker_settings_fail_before_clients_are_created(self):
+        for overrides in ({"SYNC_ACCOUNT_ID": "../escape"}, {"SYNC_UPLOAD_WORKERS": "0"},
+                          {"GARMIN_BACKEND": "unknown"}, {"GARMIN_PERSONAL_API_KEY": "invalid key", "GARMIN_BACKEND": "personal_api", "GARMIN_AUTH_DOMAIN": "COM"}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                self.settings(**overrides)

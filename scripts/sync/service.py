@@ -1,0 +1,164 @@
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import sys
+import threading
+
+from worker_config import WorkerSettings, load_worker_settings
+from garmin.factory import create_garmin_client
+from garmin.backend import GarminApiError
+from .repository import SyncRepository
+from garmin.garth_auth import GarthOAuthConsumerError
+from coros.coros_client import CorosActivityUploadError, CorosClient
+from coros.importer import CorosImporter
+from oss.factory import create_storage_client
+from oss.sts_token_error import StsTokenError
+from utils.sync_progress import FailureSummary, SyncProgress
+from utils.activity_scan import ScanState
+from utils.sync_timing import StageTimings
+from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, is_garmin_auth_error, network_error_detail
+from .transfer import ActivityTransfer, ArchiveCache
+
+
+def error_detail(error: Exception) -> str:
+    if isinstance(error, (CorosActivityUploadError, StsTokenError, GarthOAuthConsumerError, GarminApiError)):
+        return str(error)
+    return network_error_detail(error)
+
+
+def report_failure(stage: str, error: Exception) -> None:
+    print(f"{stage}失败：{error_detail(error)}", file=sys.stderr, flush=True)
+
+
+def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = None) -> int:
+    print(f"[sync] 模块加载耗时：{module_load_seconds:.2f}s", flush=True)
+    timings = StageTimings()
+    garmin_client = None
+    importer = None
+    coros_client = None
+    stage = "初始化同步"
+    try:
+        settings = settings or load_worker_settings()
+        garmin_db = SyncRepository(settings.paths.database)
+        garmin_db.initialize()
+        cache = ArchiveCache(settings.paths.fit_dir)
+        garmin_client = create_garmin_client(settings.garmin, token_path=settings.paths.token_file)
+
+        stage = "Garmin 登录"
+        with timings.measure(stage):
+            garmin_client.ensure_login()
+        stage = "获取 Garmin 运动"
+        known_ids = garmin_db.known_ids()
+        scan = ScanState(settings.paths.state_dir / "garmin-scan.json")
+        requested = settings.options.full_scan
+        full_scan = requested or (not settings.garmin.newest_num and scan.should_full_scan(known_ids))
+        scan_mode = "完整扫描" if full_scan else "增量扫描"
+        if not full_scan and settings.garmin.newest_num:
+            scan_mode = f"限量增量扫描（最多 {settings.garmin.newest_num} 条）"
+        print(f"扫描模式：{scan_mode}", flush=True)
+        with timings.measure(stage):
+            activities = garmin_client.getAllActivities(known_ids=known_ids, full_scan=full_scan)
+        if not isinstance(activities, list):
+            raise ValueError("Invalid Garmin activity list.")
+        print(f"获取 Garmin 运动：{len(activities)} 条", flush=True)
+
+        stage = "读取同步状态"
+        with timings.measure(stage):
+            garmin_db.save_activities([activity["activityId"] for activity in activities])
+            if full_scan:
+                scan.mark_complete()
+            pending_ids = garmin_db.pending_ids()
+        print(f"待同步：{len(pending_ids)} 条（包含此前失败记录）", flush=True)
+        remaining = garmin_db.queue_size() - len(pending_ids)
+        if remaining:
+            print(f"本批未包含：{remaining} 条（等待后续批次或重试时间）", flush=True)
+        progress = SyncProgress(len(pending_ids))
+        failures = FailureSummary()
+        if not pending_ids:
+            print("同步结果：成功 0 条，失败 0 条", flush=True)
+            return 0
+
+        stage = "登录 COROS"
+        coros_client = CorosClient(
+            settings.coros.email, settings.coros.password
+        )
+        with timings.measure(stage):
+            coros_client.login()
+
+        max_workers = settings.options.upload_workers
+        download_slots = threading.BoundedSemaphore(settings.options.download_workers)
+        futures = {}
+        needs_auth = False
+
+        def finish_activity(activity_id, failed_stage, error):
+            nonlocal stage, needs_auth
+            if failed_stage == "下载" and error is not None and is_garmin_auth_error(error):
+                needs_auth = True
+            if error is None:
+                stage = "更新同步状态"
+                try:
+                    garmin_db.mark_synced(activity_id)
+                    try:
+                        cache.remove(activity_id)
+                    except OSError:
+                        print("下载缓存清理失败，已保留本地文件。", file=sys.stderr)
+                except Exception as update_error:
+                    failed_stage, error = stage, update_error
+            if error is not None:
+                stage = "记录同步失败"
+                garmin_db.mark_failed(activity_id, immediate=failed_stage == "下载" and is_garmin_auth_error(error))
+                failures.add(failed_stage, error_detail(error))
+            progress.advance(error is None)
+
+        def drain_uploads(block=False):
+            if not futures:
+                return
+            done, _ = wait(futures, timeout=None if block else 0, return_when=FIRST_COMPLETED)
+            for future in done:
+                activity_id = futures.pop(future)
+                result = future.result()
+                finish_activity(activity_id, result.stage, result.error)
+
+        stage = "准备上传"
+        try:
+            with timings.measure(stage):
+                storage_client = create_storage_client(coros_client)
+                importer = CorosImporter(coros_client, storage_client, timings)
+        except Exception as error:
+            for activity_id in pending_ids:
+                finish_activity(activity_id, "准备上传", error)
+            failures.write()
+            print(f"同步结果：成功 0 条，失败 {progress.failed} 条", flush=True)
+            return 1
+
+        stage = "准备下载会话"
+        with timings.measure(stage):
+            garmin_client.prepare_downloads()
+
+        transfer = ActivityTransfer(garmin_client, importer, cache, download_slots, timings)
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for activity_id in pending_ids:
+                if len(futures) >= max_workers:
+                    drain_uploads(block=True)
+                futures[pool.submit(transfer.run, activity_id)] = activity_id
+                drain_uploads()
+            while futures:
+                drain_uploads(block=True)
+
+        failures.write()
+        print(
+            f"同步结果：成功 {progress.succeeded} 条，失败 {progress.failed} 条",
+            flush=True,
+        )
+        return GARMIN_AUTH_EXIT_CODE if needs_auth else 1 if progress.failed else 0
+    except Exception as error:
+        report_failure(stage, error)
+        return GARMIN_AUTH_EXIT_CODE if stage in {"获取 Garmin 运动", "Garmin 登录", "准备下载会话"} and is_garmin_auth_error(error) else 1
+    finally:
+        for resource, method in ((garmin_client, "close_downloads"),
+                                 (importer, "close"), (coros_client, "close")):
+            if resource is not None:
+                try:
+                    getattr(resource, method)()
+                except Exception:
+                    print("会话清理失败，当前同步结果已保留。", file=sys.stderr)
+        timings.write()

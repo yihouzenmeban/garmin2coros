@@ -88,6 +88,14 @@ class AccountStateTest(unittest.TestCase):
         with account_state.lock_state(self.changed_profile(), self.root):
             pass
 
+    def test_unused_database_with_current_queue_schema_can_rebind(self):
+        from scripts.sync.repository import SyncRepository
+
+        with account_state.lock_state(self.profile, self.root) as state:
+            SyncRepository(state / "garmin.db").initialize()
+        with account_state.lock_state(self.changed_profile(), self.root):
+            pass
+
     def test_token_download_unknown_artifact_or_unreadable_database_blocks_rebinding(self):
         for artifact in ("garth_token.enc", "garmin-fit/11.zip", "unknown.json", "garmin.db"):
             with self.subTest(artifact=artifact), tempfile.TemporaryDirectory() as directory:

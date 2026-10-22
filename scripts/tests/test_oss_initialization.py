@@ -125,6 +125,39 @@ class OssInitializationTest(unittest.TestCase):
         self.assertEqual(sdk_config.read_timeout, 30)
         self.assertEqual(self.http.request.call_args.args[1], "https://training.coros.com/api/proxy/oss/sts")
 
+    def test_ali_expiration_fetches_new_credentials_and_retries_the_upload(self):
+        client = ali_oss_client.AliOssClient(access_token="synthetic-login", region_id=2)
+        expired = RuntimeError("synthetic")
+        expired.code = "SecurityTokenExpired"
+        self.ali_bucket.return_value.put_object_from_file.side_effect = [expired, SimpleNamespace(status=200)]
+        self.credentials["AccessKeyId"] = "rotated-synthetic-key"
+        self.set_credentials(self.credentials)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "activity.zip"
+            path.write_bytes(b"synthetic")
+            self.assertEqual(client.multipart_upload(str(path), "user/activity.zip"), "fit_zip/user/activity.zip")
+        self.assertEqual(self.http.request.call_count, 2)
+        self.assertEqual(self.ali_auth.call_args.args[0], "rotated-synthetic-key")
+        client.close()
+
+    def test_aws_expiration_wrapped_by_transfer_sdk_refreshes_and_retries(self):
+        from boto3.exceptions import S3UploadFailedError
+        from botocore.exceptions import ClientError
+
+        self.set_credentials({"AccessKeyId": "synthetic", "SecretAccessKey": "synthetic",
+                              "SessionToken": "synthetic", "Region": "us-west-2", "Bucket": "test-bucket"})
+        client = aws_oss_client.AwsOssClient(access_token="synthetic-login", region_id=1)
+        try:
+            raise ClientError({"Error": {"Code": "ExpiredToken"}}, "PutObject")
+        except ClientError as cause:
+            wrapped = S3UploadFailedError("synthetic")
+            wrapped.__cause__ = cause
+        self.aws_sdk.return_value.upload_file.side_effect = [wrapped, None]
+        self.assertEqual(client.multipart_upload("activity.zip", "user/activity.zip"), "fit_zip/user/activity.zip")
+        self.assertEqual(self.http.request.call_count, 2)
+        self.assertEqual(self.aws_sdk.return_value.upload_file.call_count, 2)
+        client.close()
+
     def test_both_clients_report_http_failure_without_decoding_html(self):
         self.http.request.return_value = SimpleNamespace(
             status=404, headers={"Content-Type": "text/html"}, data=b"<html>private-test-marker</html>"

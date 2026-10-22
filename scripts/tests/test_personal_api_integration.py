@@ -166,7 +166,7 @@ client.close_downloads()
                 self.assertIn("personal_api", output.getvalue())
                 prepare.assert_not_called()
 
-    def test_personal_shell_does_not_recover_auth_failure_in_browser(self):
+    def test_personal_shell_forwards_worker_exit_code(self):
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "calls.json"
             python = Path(directory) / "python"
@@ -180,7 +180,7 @@ client.close_downloads()
             result = subprocess.run(["bash", "run_sync.sh"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 3)
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            self.assertIn("garmin_sync_coros.py", trace.read_text())
+            self.assertIn("worker.py", trace.read_text())
 
     def test_auth_check_reads_one_activity_and_closes_client_without_sync(self):
         from scripts.garmin import check_auth

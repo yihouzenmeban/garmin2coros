@@ -2,13 +2,7 @@ from .backend import ActivitySummary, GarminBackend, validate_activities
 
 
 class GarminClient:
-    def __init__(self, email="", password="", auth_domain="", newest_num=0,
-                 token_salt=None, token_path=None, *, backend: GarminBackend | None = None):
-        if backend is None:
-            from .cn.garth_backend import GarthBackend
-
-            options = {} if token_path is None else {"token_path": token_path}
-            backend = GarthBackend(email, password, auth_domain, token_salt=token_salt, **options)
+    def __init__(self, *, backend: GarminBackend, newest_num: int = 0):
         self.backend = backend
         self.newestNum = int(newest_num)
 
@@ -25,7 +19,7 @@ class GarminClient:
         maximum = 0 if full_scan else self.newestNum
         while not maximum or start < maximum:
             limit = min(100, maximum - start) if maximum else 100
-            activities = validate_activities(self.getActivities(start=start, limit=limit))
+            activities = self.getActivities(start=start, limit=limit)
             all_activities.extend(activities)
             known_pages = known_pages + 1 if known_ids and all(item["activityId"] in known_ids for item in activities) else 0
             if len(activities) < limit or (not full_scan and known_pages >= 2):

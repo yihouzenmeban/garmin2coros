@@ -4,10 +4,13 @@
 
 本项目在 macOS / Linux 上将 Garmin 运动同步到 COROS。
 
-- `run_sync.sh`：启动入口；`scripts/sync_accounts.py`：多账号进程调度。
-- `scripts/garmin/`：认证、运动下载和同步编排；`scripts/coros/`：登录与导入。
+- `run_sync.sh`：启动入口；`scripts/sync_accounts.py`：多账号进程调度；`scripts/worker.py`：单账号执行与认证恢复。
+- `scripts/worker_config.py`：worker 边界的类型化配置与账号路径。
+- `scripts/sync/`：同步编排、单条运动传输、下载缓存、任务状态与重试队列。
+- `scripts/garmin/`：认证与运动下载；`scripts/coros/`：登录、对象存储上传与导入编排。
 - `scripts/garmin/com/`：国际区 Personal API；`scripts/garmin/cn/`：Garth 认证与下载，兼容旧国际区配置。
   公共后端接口、工厂和分页扫描保留在 `scripts/garmin/`。
+- `scripts/garmin/cn/browser_login.py`：浏览器交互；`oauth.py`：OAuth 交换；token 生成入口负责落盘。
 - `scripts/oss/`：区域上传；`scripts/utils/`：通用工具。
 - `scripts/account_config.py`、`scripts/account_state.py`：配置与账号状态管理。
 - `scripts/tests/`：离线测试；`docs/`：配置与排障文档。

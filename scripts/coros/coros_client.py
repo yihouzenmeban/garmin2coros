@@ -17,6 +17,9 @@ class CorosClient:
         self.userId = None
         self.regionId = None
         self.teamapi = None
+
+    def close(self) -> None:
+        self.req.clear()
     
     ## 登录接口
     def login(self):

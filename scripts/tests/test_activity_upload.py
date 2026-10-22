@@ -11,6 +11,7 @@ from scripts.garmin import garmin_sync_coros
 from coros.coros_client import CorosActivityUploadError
 from oss.ali_oss_client import AliOssClient
 from oss.aws_oss_client import AwsOssClient
+from oss.credentials import CredentialManager, UploadSession
 
 
 class AliActivityUploadTest(unittest.TestCase):
@@ -22,6 +23,7 @@ class AliActivityUploadTest(unittest.TestCase):
         self.bucket.upload_part.return_value = SimpleNamespace(status=200, etag="test-etag")
         self.bucket.complete_multipart_upload.return_value.status = 200
         self.client._upload_client = Mock(return_value=self.bucket)
+        self.client._credentials = CredentialManager(lambda: UploadSession("test-bucket", self.bucket))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "test.zip"
@@ -127,6 +129,7 @@ class AwsActivityUploadTest(unittest.TestCase):
         self.client = AwsOssClient.__new__(AwsOssClient)
         self.client.bucket = "test-bucket"
         self.client.client = Mock()
+        self.client._credentials = CredentialManager(lambda: UploadSession(self.client.bucket, self.client.client))
 
     def test_successful_upload_returns_the_uploaded_object_key(self):
         object_key = self.client.multipart_upload("test.zip", "test-user/test.zip")

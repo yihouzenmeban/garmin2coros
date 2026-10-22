@@ -1,70 +1,22 @@
-import os
-from sqlite_db import  SqliteDB
+"""Compatibility names for the sync task repository."""
+from pathlib import Path
 from config import DB_DIR
+from sync.repository import SyncRepository
 
 
-class GarminDB:
-    
+class GarminDB(SyncRepository):
     def __init__(self, garmin_db_name):
-        ## Garmin数据库
-        self._garmin_db_name = garmin_db_name
+        super().__init__(Path(DB_DIR) / garmin_db_name)
+        self.garmin_db_name = garmin_db_name
 
-    @property
-    def garmin_db_name(self):
-        return self._garmin_db_name
+    initDB = SyncRepository.initialize
+    saveActivities = SyncRepository.save_activities
+    getKnownActivityIds = SyncRepository.known_ids
+    updateSyncStatus = SyncRepository.mark_synced
+    updateExceptionSyncStatus = SyncRepository.mark_failed
 
-     ## 保存Stryd运动信息
-    def saveActivity(self, id):
-        self.saveActivities([id])
+    def saveActivity(self, activity_id):
+        self.save_activities([activity_id])
 
-    def saveActivities(self, activity_ids):
-        activity_ids = list(dict.fromkeys(activity_ids))
-        with SqliteDB(self._garmin_db_name) as db:
-            db.execute('CREATE INDEX IF NOT EXISTS garmin_activity_activity_id ON garmin_activity(activity_id)')
-            known = {row[0] for row in db.execute('SELECT activity_id FROM garmin_activity')}
-            db.executemany('INSERT INTO garmin_activity (activity_id) VALUES (?)',
-                           [(activity_id,) for activity_id in activity_ids if activity_id not in known])
-
-    def getKnownActivityIds(self):
-        with SqliteDB(self._garmin_db_name) as db:
-            db.execute('CREATE INDEX IF NOT EXISTS garmin_activity_activity_id ON garmin_activity(activity_id)')
-            return {row[0] for row in db.execute('SELECT activity_id FROM garmin_activity')}
-    
     def getUnSyncActivity(self):
-        select_un_upload_sql = 'SELECT activity_id FROM garmin_activity WHERE is_sync_coros IN (0, 2) ORDER BY id limit 1000'
-        with SqliteDB(self._garmin_db_name) as db:
-            un_upload_result = db.execute(select_un_upload_sql).fetchall()
-            query_size = len(un_upload_result)
-            if query_size == 0:
-                return None
-            else:
-                activity_id_list = []
-                for result in un_upload_result:
-                    activity_id_list.append(result[0])
-                return activity_id_list
-            
-    def updateSyncStatus(self, activity_id:int):
-        update_sql = "update garmin_activity set is_sync_coros = 1 WHERE activity_id = ?"
-        with SqliteDB(self._garmin_db_name) as db:
-          db.execute(update_sql, (activity_id,))
-    
-    def updateExceptionSyncStatus(self, activity_id:int):
-        update_sql = "update garmin_activity set is_sync_coros = 2 WHERE activity_id = ?"
-        with SqliteDB(self._garmin_db_name) as db:
-          db.execute(update_sql, (activity_id,))
-
-    def initDB(self):
-      with SqliteDB(os.path.join(DB_DIR, self._garmin_db_name)) as db:
-          db.execute('''
-          
-          CREATE TABLE garmin_activity(
-              id INTEGER NOT NULL PRIMARY KEY  AUTOINCREMENT ,
-              activity_id INTEGER NOT NULL  , 
-              is_sync_coros INTEGER NOT NULL  DEFAULT 0,
-              create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-              update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-          ) 
-
-          '''
-          )
-          db.execute('CREATE INDEX garmin_activity_activity_id ON garmin_activity(activity_id)')
+        return self.pending_ids() or None

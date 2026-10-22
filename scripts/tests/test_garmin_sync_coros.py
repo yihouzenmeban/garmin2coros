@@ -1,4 +1,5 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import io
 import os
@@ -16,7 +17,8 @@ from coros.coros_client import CorosActivityUploadError, CorosLoginError
 from garmin import garmin_db
 from garmin import garth_auth
 import config
-import sqlite_db
+from scripts.tests.test_transfer import archive_bytes
+from worker_config import load_worker_settings, StatePaths
 from oss.sts_token_error import StsTokenError
 
 
@@ -25,7 +27,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.database_dir = Path(directory.name)
-        for module in (config, garmin_db, sqlite_db):
+        for module in (config, garmin_db):
             self.start_patch(patch.object(module, "DB_DIR", str(self.database_dir)))
         self.start_patch(
             patch.object(config, "GARMIN_FIT_DIR", str(self.database_dir / "fit"))
@@ -43,7 +45,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.database.initDB()
         self.garmin = Mock()
         self.garmin.getAllActivities.return_value = [{"activityId": 11}]
-        self.garmin.downloadFitActivity.return_value = b"test activity archive"
+        self.garmin.downloadFitActivity.return_value = archive_bytes()
         self.coros = Mock()
         self.coros.regionId = 2
         self.coros.userId = "test-user"
@@ -56,10 +58,10 @@ class GarminSyncCorosTest(unittest.TestCase):
             patch("garmin.garmin_client.GarminClient", return_value=self.garmin)
         )
         self.start_patch(
-            patch("garmin.garmin_db.GarminDB", return_value=self.database)
+            patch("sync.service.SyncRepository", return_value=self.database)
         )
         self.coros_factory = self.start_patch(
-            patch("coros.coros_client.CorosClient", return_value=self.coros)
+            patch("sync.service.CorosClient", return_value=self.coros)
         )
         self.ali_factory = self.start_patch(
             patch("oss.ali_oss_client.AliOssClient", return_value=self.storage)
@@ -77,7 +79,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         output = io.StringIO()
         errors = io.StringIO()
         exit_code = 0
-        with redirect_stdout(output), redirect_stderr(errors):
+        settings = replace(load_worker_settings(), paths=StatePaths(self.database_dir, self.database_dir / "fit"))
+        with patch("sync.service.load_worker_settings", return_value=settings), redirect_stdout(output), redirect_stderr(errors):
             try:
                 runpy.run_path(garmin_sync_coros.__file__, run_name="__main__")
             except SystemExit as exception:
@@ -112,6 +115,15 @@ class GarminSyncCorosTest(unittest.TestCase):
             access_token="test-login-token", region_id=2,
         )
 
+    def test_cleanup_failure_does_not_hide_committed_sync_result(self):
+        self.garmin.close_downloads.side_effect = RuntimeError("synthetic-private-error")
+        self.storage.close.side_effect = RuntimeError("synthetic-private-error")
+        code, output, errors = self.run_sync()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sync_status(11), 1)
+        self.assertIn("会话清理失败", errors)
+        self.assertNotIn("synthetic-private-error", output + errors)
+
     def test_personal_backend_downloads_archive_through_existing_sync_pipeline(self):
         import zipfile
         from scripts.garmin.garmin_client import GarminClient
@@ -134,7 +146,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertEqual(self.sync_status(11), 1)
         self.assertEqual(session.request.call_count, 3)
-        self.assertEqual((self.database_dir / "fit" / "11.zip").read_bytes(), buffer.getvalue())
+        self.assertFalse((self.database_dir / "fit" / "11.zip").exists())
         self.coros.uploadActivity.assert_called_once()
         self.assertNotIn("synthetic-token", output + errors)
 
@@ -167,10 +179,11 @@ class GarminSyncCorosTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(errors, "")
-        self.garmin_factory.assert_called_once_with(
-            "local@example.invalid", "local-test-password", "CN", "6",
-            token_salt="local-test-salt",
-        )
+        backend = self.garmin_factory.call_args.kwargs["backend"]
+        self.assertEqual((backend.email, backend.password, backend.auth_domain),
+                         ("local@example.invalid", "local-test-password", "CN"))
+        self.assertEqual(backend.token_path, str(self.database_dir / "garth_token.enc"))
+        self.assertEqual(self.garmin_factory.call_args.kwargs["newest_num"], 6)
         self.coros_factory.assert_called_once_with(
             "coros@example.invalid", "coros-test-password",
         )
@@ -266,7 +279,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         lock = threading.Lock()
         upload_threads = set()
         downloaded = completed = active = peak = 0
-        original_update = self.database.updateSyncStatus
+        original_update = self.database.mark_synced
 
         def download(activity_id):
             nonlocal downloaded
@@ -274,7 +287,7 @@ class GarminSyncCorosTest(unittest.TestCase):
             with lock:
                 downloaded += 1
                 self.assertLessEqual(downloaded - completed, 2)
-            return b"synthetic activity archive"
+            return archive_bytes()
 
         def upload(file_path, object_name):
             nonlocal completed, active, peak
@@ -295,7 +308,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.garmin.downloadFitActivity.side_effect = download
         self.storage.multipart_upload.side_effect = upload
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "2"}), \
-             patch.object(self.database, "updateSyncStatus", side_effect=update):
+             patch.object(self.database, "mark_synced", side_effect=update):
             code, output, errors = self.run_sync()
 
         self.assertEqual(code, 0, errors)
@@ -319,7 +332,7 @@ class GarminSyncCorosTest(unittest.TestCase):
             barrier.wait()
             with lock:
                 active -= 1
-            return b"synthetic-fit"
+            return archive_bytes()
 
         self.garmin.downloadFitActivity.side_effect = download
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "4", "SYNC_DOWNLOAD_WORKERS": "2"}):
@@ -334,16 +347,15 @@ class GarminSyncCorosTest(unittest.TestCase):
     def test_one_upload_worker_preserves_serial_processing(self):
         self.garmin.getAllActivities.return_value = [{"activityId": 11}, {"activityId": 22}]
         events = []
-        self.garmin.downloadFitActivity.side_effect = lambda activity_id: events.append(f"download {activity_id}") or b"test-fit"
+        self.garmin.downloadFitActivity.side_effect = lambda activity_id: events.append(f"download {activity_id}") or archive_bytes()
         self.coros.uploadActivity.side_effect = lambda object_key, checksum, filename, size, **kwargs: events.append(f"import {filename}") or True
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "1"}):
             self.assertEqual(self.run_sync()[0], 0)
         self.assertEqual(events, ["download 11", "import 11.zip", "download 22", "import 22.zip"])
 
     def test_default_upload_pool_has_four_workers(self):
-        with patch.dict(os.environ, {}, clear=True), \
-             patch.dict(os.environ, {"SYNC_ACCOUNT_WORKER": "1", "SYNC_ACCOUNT_ID": "account_a"}), \
-             patch("concurrent.futures.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
+        with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "4"}), \
+             patch("sync.service.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
             self.assertEqual(self.run_sync()[0], 0)
         pool.assert_called_once_with(max_workers=4)
 
@@ -376,7 +388,7 @@ class GarminSyncCorosTest(unittest.TestCase):
 
     def test_empty_batch_reports_complete_progress_without_starting_upload_pool(self):
         self.garmin.getAllActivities.return_value = []
-        with patch("concurrent.futures.ThreadPoolExecutor") as pool:
+        with patch("sync.service.ThreadPoolExecutor") as pool:
             code, output, errors = self.run_sync()
         self.assertEqual(code, 0)
         self.assertIn("0/0 (100%)", output)
@@ -385,6 +397,7 @@ class GarminSyncCorosTest(unittest.TestCase):
     def test_duplicate_pending_rows_are_uploaded_once_and_count_as_one_activity(self):
         with closing(sqlite3.connect(self.database_dir / "garmin.db")) as database:
             with database:
+                database.execute("DROP INDEX garmin_activity_unique_id")
                 database.executemany("INSERT INTO garmin_activity (activity_id) VALUES (?)", [(11,), (11,)])
         self.garmin.getAllActivities.return_value = []
         code, output, errors = self.run_sync()

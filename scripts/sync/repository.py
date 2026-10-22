@@ -1,0 +1,93 @@
+from contextlib import closing, contextmanager
+from enum import IntEnum
+from pathlib import Path
+import sqlite3
+import time
+from collections.abc import Callable, Iterable, Iterator
+
+
+class SyncStatus(IntEnum):
+    PENDING = 0
+    SYNCED = 1
+    FAILED = 2
+
+
+class SyncRepository:
+    def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
+        self.path = Path(path)
+        self.clock = clock
+        self._initialized = False
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        if not self._initialized:
+            self.initialize()
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            yield connection
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute('''CREATE TABLE IF NOT EXISTS garmin_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                activity_id INTEGER NOT NULL,
+                is_sync_coros INTEGER NOT NULL DEFAULT 0,
+                create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_retry_at REAL NOT NULL DEFAULT 0)''')
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(garmin_activity)")}
+            for name, definition in (("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+                                     ("next_retry_at", "REAL NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE garmin_activity ADD COLUMN {name} {definition}")
+            # Old versions allowed duplicate IDs. A recorded success must win.
+            duplicates = connection.execute('''SELECT activity_id, MIN(id),
+                MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
+                FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
+            for activity_id, retained_id, synced, failed in duplicates:
+                status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
+                connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
+                connection.execute("DELETE FROM garmin_activity WHERE activity_id=? AND id<>?", (activity_id, retained_id))
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS garmin_activity_unique_id ON garmin_activity(activity_id)")
+            connection.execute("DROP INDEX IF EXISTS garmin_activity_activity_id")
+            connection.execute("CREATE INDEX IF NOT EXISTS garmin_activity_queue ON garmin_activity(is_sync_coros,next_retry_at,id)")
+        self._initialized = True
+
+    def save_activities(self, activity_ids: Iterable[int]) -> None:
+        with self._connection() as connection:
+            connection.executemany("INSERT OR IGNORE INTO garmin_activity(activity_id) VALUES (?)",
+                                   ((value,) for value in activity_ids))
+
+    def known_ids(self) -> set[int]:
+        with self._connection() as connection:
+            return {row[0] for row in connection.execute("SELECT activity_id FROM garmin_activity")}
+
+    def pending_ids(self, limit: int = 1000) -> list[int]:
+        if limit < 1:
+            raise ValueError("Batch size must be positive.")
+        with self._connection() as connection:
+            fresh = connection.execute("SELECT id,activity_id FROM garmin_activity WHERE is_sync_coros=0 ORDER BY id LIMIT ?", (limit,)).fetchall()
+            retries = connection.execute("SELECT id,activity_id FROM garmin_activity WHERE is_sync_coros=2 AND next_retry_at<=? ORDER BY next_retry_at,id LIMIT ?", (self.clock(), limit)).fetchall()
+        # Reserve capacity for both queues; unused quota goes to the other queue.
+        retry_count = min(len(retries), max(limit // 2, limit - len(fresh)))
+        selected = fresh[:limit - retry_count] + retries[:retry_count]
+        return [activity_id for _, activity_id in sorted(selected)]
+
+    def mark_synced(self, activity_id: int) -> None:
+        with self._connection() as connection:
+            connection.execute("UPDATE garmin_activity SET is_sync_coros=1,retry_count=0,next_retry_at=0,update_time=datetime(?,'unixepoch') WHERE activity_id=?", (self.clock(), activity_id))
+
+    def queue_size(self) -> int:
+        with self._connection() as connection:
+            return connection.execute("SELECT COUNT(*) FROM garmin_activity WHERE is_sync_coros IN (0,2)").fetchone()[0]
+
+    def mark_failed(self, activity_id: int, *, immediate: bool = False) -> None:
+        with self._connection() as connection:
+            row = connection.execute("SELECT retry_count FROM garmin_activity WHERE activity_id=?", (activity_id,)).fetchone()
+            if row is None:
+                return
+            count = row[0] + 1
+            # Allow one immediate recovery (including browser reauthentication).
+            delay = 0 if count == 1 or immediate else min(86400, 60 * 2 ** min(count - 2, 11))
+            connection.execute("UPDATE garmin_activity SET is_sync_coros=2,retry_count=?,next_retry_at=?,update_time=datetime(?,'unixepoch') WHERE activity_id=?", (count, self.clock() + delay, self.clock(), activity_id))

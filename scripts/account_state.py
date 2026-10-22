@@ -52,11 +52,16 @@ def unused_database(path: Path, table: str) -> bool:
         objects = set(database.execute(
             "SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"
         ).fetchall())
-        index = f"{table}_activity_id"
-        if ("table", table) not in objects or objects - {("table", table), ("index", index)}:
+        indexes = {
+            f"{table}_activity_id": ["activity_id"],
+            f"{table}_unique_id": ["activity_id"],
+            f"{table}_queue": ["is_sync_coros", "next_retry_at", "id"],
+        }
+        allowed = {("table", table), *(("index", name) for name in indexes)}
+        if ("table", table) not in objects or objects - allowed:
             return False
-        if ("index", index) in objects:
-            if [row[2] for row in database.execute(f"PRAGMA index_info({index})")] != ["activity_id"]:
+        for name, columns in indexes.items():
+            if ("index", name) in objects and [row[2] for row in database.execute(f"PRAGMA index_info({name})")] != columns:
                 return False
         if database.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
             return False

@@ -5,6 +5,8 @@ from botocore.config import Config
 
 
 from oss.coros_sts_client import fetch_sts_credentials
+from oss.credentials import CredentialManager, UploadSession
+from oss.sts_token_error import StsTokenError
 from utils.http_client_utils import build_http_client
 
 class AwsOssClient:
@@ -27,7 +29,9 @@ class AwsOssClient:
     self.req = build_http_client()
     self.v = v
     self.client = None
-    self.initClient()
+    self._clients = []
+    self._credentials = CredentialManager(self.initClient)
+    self._credentials.get()
   
   def initClient(self):
         credients_json = fetch_sts_credentials(
@@ -39,6 +43,8 @@ class AwsOssClient:
             version=self.v,
         )
         self.credentials = credients_json
+        if self.client is not None and self.bucket != credients_json["Bucket"]:
+            raise StsTokenError("COROS STS bucket changed during upload; retry the sync.")
         self.bucket = credients_json["Bucket"]
         self.client = boto3.client(
             "s3",
@@ -50,7 +56,18 @@ class AwsOssClient:
                           retries={"max_attempts": 2, "mode": "standard"}),
         )
 
+        self._clients.append(self.client)
+        return UploadSession(self.bucket, self.client)
+
+  def close(self):
+      for client in self._clients:
+          client.close()
+      self.req.clear()
+
   def multipart_upload(self, filePath, fileName):
+      return self._credentials.run(lambda session: self._upload(session, filePath, fileName))
+
+  def _upload(self, session, filePath, fileName):
       # 配置上传选项
       config = TransferConfig(
           multipart_threshold=1024 * 1024 * 5,  # 分片上传的阈值（5MB）
@@ -61,9 +78,9 @@ class AwsOssClient:
 
       # 执行上传
       object_key = f"fit_zip/{fileName}"
-      self.client.upload_file(
+      session.client.upload_file(
           filePath,
-          Bucket=self.bucket,
+          Bucket=session.bucket,
           Key=object_key,
           Config=config
       )

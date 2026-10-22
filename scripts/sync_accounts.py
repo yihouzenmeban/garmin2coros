@@ -49,7 +49,7 @@ def worker_command(mode: str, refresh_token: str | None = None) -> list[str]:
     if refresh_token:
         script = "generate_garth_token_browser.py" if refresh_token == "browser" else "generate_garth_token.py"
         return [sys.executable, str(PROJECT_ROOT / "scripts" / "garmin" / script)]
-    return ["bash", str(PROJECT_ROOT / "run_sync.sh"), *([] if mode == "default" else [mode])]
+    return [sys.executable, str(PROJECT_ROOT / "scripts" / "worker.py"), *([] if mode == "default" else [mode])]
 
 
 def redact(line: str, env: dict[str, str]) -> str:

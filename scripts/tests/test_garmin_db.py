@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from scripts.garmin import garmin_sync_coros
 from garmin import garmin_db
-import sqlite_db
 
 
 class GarminDBRetryTest(unittest.TestCase):
@@ -15,7 +14,7 @@ class GarminDBRetryTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.database_dir = Path(directory.name)
-        for module in (garmin_db, sqlite_db):
+        for module in (garmin_db,):
             patcher = patch.object(module, "DB_DIR", str(self.database_dir))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -56,7 +55,8 @@ class GarminDBRetryTest(unittest.TestCase):
         self.database.saveActivity(11)
         with closing(sqlite3.connect(self.database_dir / "garmin.db")) as database:
             with database:
-                database.execute("DROP INDEX garmin_activity_activity_id")
+                database.execute("DROP INDEX garmin_activity_unique_id")
+        self.database.initDB()
         self.assertEqual(self.database.getKnownActivityIds(), {11})
         self.assertEqual(self.database.getUnSyncActivity(), [11])
 
