@@ -1,3 +1,3 @@
 -r requirements.txt
-garth==0.7.10
+garth==0.8.0
 requests-oauthlib==1.3.1
