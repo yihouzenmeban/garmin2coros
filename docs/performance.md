@@ -98,3 +98,22 @@ bash -n run_sync.sh
 用 SQLite 触发器让第 2 条写入失败，旧实现已报告 1/3 且留下部分更新。
 修改后验证整体回滚、重跑、错误摘要和进度，相关 52 个测试通过。
 复测模块为 `test_sync_repository`、`test_garmin_sync_coros`、`test_sync_progress`、`test_garmin_db`。
+
+### ZIP 命中时从文件流校验
+
+缓存命中时让 `ZipFile` 直接读取路径，省去整包 `read_bytes()` 分配。下载结果仍走
+`valid_archive(bytes)`，两种入口都检查非空、解压和 CRC。缓存损坏时重新下载，文件权限错误向上传播。
+
+在 5 个独立进程中各预热一次，再连续命中 3 次取中位数。使用种子 20261226 生成 1 MiB 随机块，
+重复写入单个 `activity.fit` 条目。用 `tracemalloc` 单独测量首次命中的 Python 分配峰值。
+
+| 合成内容 | 峰值 MiB，基线 → 本轮 | 命中耗时 ms，基线 → 本轮 |
+| --- | ---: | ---: |
+| 1 MiB DEFLATE | 4.08 → 3.20 | 0.181 → 0.172 |
+| 64 MiB 未压缩 | 65.04 → 1.16 | 7.60 → 5.16 |
+| 64 MiB DEFLATE | 67.10 → 3.20 | 12.87 → 10.66 |
+| 64 MiB 重复字节 DEFLATE | 2.26 → 2.33 | 14.65 → 13.99 |
+
+省下的内存主要取决于 ZIP 文件本身的大小。文件流新增缓冲开销，重复字节样本峰值增加约 65 KiB。
+解压和中央目录的成本仍在。8 MiB 未压缩样本在旧版分配约 9 MiB，修改后通过 4 MiB 预算检查。
+可用 `scripts.tests.test_transfer` 和 `scripts.tests.test_garmin_sync_coros` 复核。

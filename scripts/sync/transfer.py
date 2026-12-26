@@ -12,8 +12,12 @@ from coros.importer import ImportStageError
 
 
 def valid_archive(content: bytes) -> bool:
+    return _valid_archive(io.BytesIO(content))
+
+
+def _valid_archive(source: io.BytesIO | Path) -> bool:
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        with zipfile.ZipFile(source) as archive:
             return bool(archive.namelist()) and archive.testzip() is None
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ValueError, zlib.error):
         return False
@@ -31,7 +35,7 @@ class ArchiveCache:
 
     def get_or_download(self, activity_id: int, download) -> Path:
         path = self.path(activity_id)
-        if path.exists() and valid_archive(path.read_bytes()):
+        if path.exists() and _valid_archive(path):
             return path
         content = download(activity_id)
         if not valid_archive(content):

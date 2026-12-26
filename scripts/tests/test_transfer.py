@@ -3,12 +3,13 @@ import io
 from pathlib import Path
 import tempfile
 import threading
+import tracemalloc
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zipfile
 
 from scripts.garmin import garmin_sync_coros
-from sync.transfer import ActivityTransfer, ArchiveCache
+from sync.transfer import ActivityTransfer, ArchiveCache, valid_archive
 
 
 def archive_bytes():
@@ -28,6 +29,35 @@ class ActivityTransferTest(unittest.TestCase):
         self.importer = Mock()
         self.transfer = ActivityTransfer(self.garmin, self.importer, self.cache,
                                          threading.BoundedSemaphore(1))
+
+    def test_valid_archive_preserves_bytes_validation(self):
+        empty = io.BytesIO()
+        with zipfile.ZipFile(empty, "w"):
+            pass
+        damaged = bytearray(archive_bytes())
+        damaged[30 + len("activity.fit")] ^= 1
+        for content, expected in ((archive_bytes(), True), (empty.getvalue(), False),
+                                  (b"invalid zip", False), (bytes(damaged), False)):
+            with self.subTest(content=content):
+                self.assertEqual(valid_archive(content), expected)
+
+    def test_cache_hit_validation_has_bounded_memory(self):
+        if tracemalloc.is_tracing():
+            self.skipTest("Peak allocation measurement requires an isolated trace.")
+        path = self.cache.path(11)
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("activity.fit", b"x" * (8 * 1024 * 1024))
+
+        tracemalloc.start()
+        try:
+            result = self.cache.get_or_download(11, self.garmin.downloadFitActivity)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(result, path)
+        self.garmin.downloadFitActivity.assert_not_called()
+        self.assertLess(peak, 4 * 1024 * 1024)
 
     def test_failed_import_keeps_valid_cache_and_retry_reuses_it(self):
         self.importer.import_activity.side_effect = RuntimeError("synthetic failure")
@@ -57,6 +87,24 @@ class ActivityTransferTest(unittest.TestCase):
         self.cache.path(11).write_bytes(damaged)
         self.assertIsNone(self.transfer.run(11).error)
         self.garmin.downloadFitActivity.assert_called_once_with(11)
+
+    def test_crc_corrupt_cache_is_downloaded_again(self):
+        damaged = bytearray(archive_bytes())
+        damaged[30 + len("activity.fit")] ^= 1
+        self.cache.path(11).write_bytes(damaged)
+        self.assertIsNone(self.transfer.run(11).error)
+        self.garmin.downloadFitActivity.assert_called_once_with(11)
+        self.assertEqual(self.cache.path(11).read_bytes(), archive_bytes())
+
+    def test_cache_validation_io_failure_is_reported_without_download(self):
+        self.cache.path(11).write_bytes(archive_bytes())
+        error = PermissionError("synthetic read failure")
+        with patch("sync.transfer.zipfile.ZipFile", side_effect=error):
+            result = self.transfer.run(11)
+        self.assertEqual(result.stage, "下载")
+        self.assertIs(result.error, error)
+        self.garmin.downloadFitActivity.assert_not_called()
+        self.importer.import_activity.assert_not_called()
 
     def test_download_limit_is_shared_between_transfers(self):
         active = peak = 0
