@@ -173,16 +173,21 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
 
         transfer = ActivityTransfer(garmin_client, importer, cache, download_slots, timings)
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            for activity_id in pending_ids:
-                if len(futures) >= max_workers:
+        if len(pending_ids) == 1:
+            # A lone transfer can reuse the scanning thread's Personal API session.
+            result = transfer.run(pending_ids[0])
+            finish_activity(result.activity_id, result.stage, result.error, successes_committed=False)
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                for activity_id in pending_ids:
+                    if len(futures) >= max_workers:
+                        drain_uploads(block=True)
+                    if persistence_error is not None:
+                        break
+                    futures[pool.submit(transfer.run, activity_id)] = activity_id
+                    drain_uploads()
+                while futures:
                     drain_uploads(block=True)
-                if persistence_error is not None:
-                    break
-                futures[pool.submit(transfer.run, activity_id)] = activity_id
-                drain_uploads()
-            while futures:
-                drain_uploads(block=True)
 
         if persistence_error is not None:
             stage = "记录同步失败"

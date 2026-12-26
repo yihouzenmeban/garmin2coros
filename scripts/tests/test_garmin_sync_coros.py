@@ -201,7 +201,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         session.request.side_effect = [response(text="synthetic-token"),
                                        response(data=[{"activityId": 11}]),
                                        response(content=buffer.getvalue())]
-        backend = PersonalApiBackend("synthetic-key", session_factory=lambda: session)
+        session_factory = Mock(return_value=session)
+        backend = PersonalApiBackend("synthetic-key", session_factory=session_factory)
         self.garmin_factory.side_effect = GarminClient
         with patch.dict(os.environ, {"GARMIN_BACKEND": "personal_api",
                                      "GARMIN_PERSONAL_API_KEY": "synthetic-key"}), \
@@ -210,6 +211,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertEqual(self.sync_status(11), 1)
         self.assertEqual(session.request.call_count, 3)
+        session_factory.assert_called_once_with()
+        session.close.assert_called_once_with()
         self.assertFalse((self.database_dir / "fit" / "11.zip").exists())
         self.coros.uploadActivity.assert_called_once()
         self.assertNotIn("synthetic-token", output + errors)
@@ -456,6 +459,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(events, ["download 11", "import 11.zip", "download 22", "import 22.zip"])
 
     def test_default_upload_pool_has_four_workers(self):
+        self.garmin.get_activity_ids.return_value = [11, 22]
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "4"}), \
              patch("sync.service.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
             self.assertEqual(self.run_sync()[0], 0)
