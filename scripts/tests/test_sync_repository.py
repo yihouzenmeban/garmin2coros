@@ -164,6 +164,29 @@ class SyncRepositoryTest(unittest.TestCase):
             self.assertEqual(indexes["garmin_activity_unique_id"], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM garmin_activity").fetchone(), (2,))
 
+    def test_large_unindexed_migration_avoids_repeated_table_scans(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("DROP INDEX garmin_activity_unique_id")
+            connection.executemany(
+                "INSERT INTO garmin_activity(activity_id,is_sync_coros) VALUES (?,?)",
+                ((i, status) for i in range(1, 1001) for status in (0, 1)),
+            )
+
+        steps = 0
+
+        def over_budget():
+            nonlocal steps
+            steps += 1000
+            return steps > 500_000
+
+        with closing(sqlite3.connect(self.path)) as connection, \
+             patch.object(sqlite3, "connect", return_value=connection):
+            connection.set_progress_handler(over_budget, 1000)
+            self.repository.initialize()
+
+        self.assertEqual(self.repository.known_ids(), set(range(1, 1001)))
+        self.assertEqual(self.repository.queue_size(), 0)
+
     def test_migration_deduplicates_preserves_success_and_is_idempotent(self):
         old_path = self.path.with_name("legacy.db")
         with closing(sqlite3.connect(old_path)) as connection, connection:

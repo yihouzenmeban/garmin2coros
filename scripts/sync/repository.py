@@ -44,10 +44,12 @@ def _ensure_activity_index(connection: sqlite3.Connection) -> None:
     try:
         connection.execute(unique_index)
     except sqlite3.IntegrityError:
-        # Only legacy databases with duplicates need a full pass. A recorded success wins.
         duplicates = connection.execute('''SELECT activity_id, MIN(id),
             MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
             FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
+        if len(duplicates) > 1:
+            # Avoid scanning the table for every delete. Initialization drops this legacy index.
+            connection.execute("CREATE INDEX IF NOT EXISTS garmin_activity_activity_id ON garmin_activity(activity_id)")
         for activity_id, retained_id, synced, failed in duplicates:
             status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
             connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
