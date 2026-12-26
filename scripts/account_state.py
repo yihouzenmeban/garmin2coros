@@ -56,6 +56,7 @@ def unused_database(path: Path, table: str) -> bool:
             f"{table}_activity_id": ["activity_id"],
             f"{table}_unique_id": ["activity_id"],
             f"{table}_queue": ["is_sync_coros", "next_retry_at", "id"],
+            f"{table}_pending_queue": ["is_sync_coros", "id"],
         }
         allowed = {("table", table), *(("index", name) for name in indexes)}
         if ("table", table) not in objects or objects - allowed:

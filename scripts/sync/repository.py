@@ -72,6 +72,8 @@ class SyncRepository:
                 connection.execute(unique_index)
             connection.execute("DROP INDEX IF EXISTS garmin_activity_activity_id")
             connection.execute("CREATE INDEX IF NOT EXISTS garmin_activity_queue ON garmin_activity(is_sync_coros,next_retry_at,id)")
+            connection.execute("""CREATE INDEX IF NOT EXISTS garmin_activity_pending_queue
+                                  ON garmin_activity(is_sync_coros,id) WHERE is_sync_coros=0""")
         self._initialized = True
 
     def save_activities(self, activity_ids: Iterable[int]) -> None:

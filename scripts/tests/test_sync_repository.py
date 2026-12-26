@@ -17,17 +17,20 @@ class SyncRepositoryTest(unittest.TestCase):
         self.repository = SyncRepository(self.path, clock=lambda: self.now)
         self.repository.initialize()
 
-    def test_initialized_database_reopens_with_bounded_work(self):
-        self.repository.save_activities(range(1, 2001))
+    def limit_database_work(self):
         connect = sqlite3.connect
 
         def limited_connection(path):
             connection = connect(path)
-            # A schema check fits comfortably within this budget, a history scan does not.
+            # Schema checks and a few indexed lookups fit comfortably within this budget.
             connection.set_progress_handler(lambda: 1, 5000)
             return connection
 
-        with patch.object(sqlite3, "connect", limited_connection):
+        return patch.object(sqlite3, "connect", limited_connection)
+
+    def test_initialized_database_reopens_with_bounded_work(self):
+        self.repository.save_activities(range(1, 2001))
+        with self.limit_database_work():
             repository = SyncRepository(self.path)
             repository.initialize()
             self.assertTrue(repository.has_activities())
@@ -73,6 +76,11 @@ class SyncRepositoryTest(unittest.TestCase):
         self.assertEqual(len(pending), 1000)
         self.assertEqual(sum(value <= 1000 for value in pending), 500)
         self.assertEqual(sum(value > 1000 for value in pending), 500)
+
+    def test_small_pending_batch_reads_only_the_front_of_a_large_queue(self):
+        self.repository.save_activities(range(5000, 0, -1))
+        with self.limit_database_work():
+            self.assertEqual(self.repository.pending_ids(10), list(range(5000, 4990, -1)))
 
     def test_repeated_failures_back_off_and_other_tasks_continue(self):
         self.repository.save_activities([1, 2])

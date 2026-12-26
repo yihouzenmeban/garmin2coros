@@ -169,3 +169,19 @@ Shell 替身入口 10.38 → 7.22 ms，最小 Python 入口 26.04 → 23.03 ms�
 STS 一次重放和再次失败传播。实际耗时受带宽和往返时间影响。
 复测模块为 `test_activity_upload`、`test_upload_credentials`、`test_sts_credentials`、
 `test_oss_initialization`。
+
+### 积压新任务按顺序取批
+
+旧队列索引在状态和插入序号之间还有重试时间，取新任务时 SQLite 需要额外排序。
+增加部分索引 `garmin_activity_pending_queue`，只索引待处理状态的状态值和插入序号。
+到期重试继续走原队列索引。空库重新绑定检查同步识别新索引及其列。
+
+在临时库插入 300,000 条待处理任务，预热后计时 9 次 `pending_ids()`，每次取 1,000 条。
+同库建索引前后中位数为 9.684 → 0.287 ms，约 33.7×。
+用 `EXPLAIN QUERY PLAN` 检查新任务查询，临时排序消失。
+数据库增加 3,858,432 字节，约 3.68 MiB。升级时需一次建索引，此后新增任务和移出队列都要维护索引。
+
+5,000 条中只取 10 条的 SQLite 指令预算测试在旧版失败，索引生效后通过。
+补齐索引识别前，现有空库重新绑定测试也复现失败。
+`test_sync_repository`、`test_account_state`、`test_garmin_db` 和 `test_garmin_sync_coros`
+共 64 个测试通过。
