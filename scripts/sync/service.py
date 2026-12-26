@@ -55,14 +55,15 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
             scan_mode = f"限量增量扫描（最多 {settings.garmin.newest_num} 条）"
         print(f"扫描模式：{scan_mode}", flush=True)
         with timings.measure(stage):
-            activities = garmin_client.getAllActivities(full_scan=full_scan, is_known_page=garmin_db.contains_all)
-        if not isinstance(activities, list):
+            activity_ids = garmin_client.get_activity_ids(full_scan=full_scan, is_known_page=garmin_db.contains_all)
+        if not isinstance(activity_ids, list):
             raise ValueError("Invalid Garmin activity list.")
-        print(f"获取 Garmin 运动：{len(activities)} 条", flush=True)
+        print(f"获取 Garmin 运动：{len(activity_ids)} 条", flush=True)
 
         stage = "读取同步状态"
         with timings.measure(stage):
-            garmin_db.save_activities([activity["activityId"] for activity in activities])
+            garmin_db.save_activities(activity_ids)
+            del activity_ids
             if full_scan:
                 scan.mark_complete()
             pending_ids = garmin_db.pending_ids()
