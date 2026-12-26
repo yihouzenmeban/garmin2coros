@@ -302,14 +302,25 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertIn("下载", errors)
 
     def test_failed_transfers_release_download_data_before_the_next_job(self):
+        self.check_failed_transfers_release_download_data(workers=1)
+
+    def test_pool_releases_failed_download_data_while_another_transfer_is_active(self):
+        self.check_failed_transfers_release_download_data(workers=2)
+
+    def check_failed_transfers_release_download_data(self, workers):
         class Payload(bytearray):
             status_code = 401
 
-        self.garmin.get_activity_ids.return_value = [11, 22, 33]
+        # Hold one pool slot so the other cannot start a new download before failure accounting.
+        release = threading.Event()
+        self.garmin.get_activity_ids.return_value = [11, 22, 33] if workers == 1 else [44, 11, 22, 33]
         previous = []
         released = []
 
         def download(activity_id):
+            if activity_id == 44:
+                self.assertTrue(release.wait(3))
+                return archive_bytes()
             if previous:
                 released.append(previous[-1]() is None)
             content = Payload(b"synthetic-private-response")
@@ -323,10 +334,11 @@ class GarminSyncCorosTest(unittest.TestCase):
                     error = RuntimeError("private-test-marker")
                     error.response = content
                     raise error from cause
+            release.set()
             return archive_bytes()
 
         self.garmin.downloadFitActivity.side_effect = download
-        with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "1"}):
+        with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": str(workers)}):
             code, output, errors = self.run_sync()
         self.assertEqual(released, [True, True])
         self.assertEqual(code, 3)
@@ -487,11 +499,33 @@ class GarminSyncCorosTest(unittest.TestCase):
     def test_one_upload_worker_preserves_serial_processing(self):
         self.garmin.get_activity_ids.return_value = [11, 22]
         events = []
-        self.garmin.downloadFitActivity.side_effect = lambda activity_id: events.append(f"download {activity_id}") or archive_bytes()
+        download_threads = []
+
+        def download(activity_id):
+            download_threads.append(threading.get_ident())
+            events.append(f"download {activity_id}")
+            return archive_bytes()
+
+        self.garmin.downloadFitActivity.side_effect = download
         self.coros.uploadActivity.side_effect = lambda object_key, checksum, filename, size, **kwargs: events.append(f"import {filename}") or True
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "1"}):
             self.assertEqual(self.run_sync()[0], 0)
         self.assertEqual(events, ["download 11", "import 11.zip", "download 22", "import 22.zip"])
+        self.assertEqual(download_threads, [threading.get_ident()] * 2)
+
+    def test_serial_batch_stops_when_import_cannot_be_recorded(self):
+        self.garmin.get_activity_ids.return_value = [11, 22]
+        with closing(sqlite3.connect(self.database.path)) as connection:
+            connection.execute("""CREATE TRIGGER reject_first BEFORE UPDATE ON garmin_activity
+                WHEN OLD.activity_id=11 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "1"}):
+                code, _, errors = self.run_sync()
+        self.assertEqual(code, 1)
+        self.assertIn("记录同步失败", errors)
+        self.garmin.downloadFitActivity.assert_called_once_with(11)
+        self.coros.uploadActivity.assert_called_once()
+        self.assertEqual(self.database.pending_ids(), [11, 22])
+        self.assertTrue((self.database_dir / "fit" / "11.zip").exists())
 
     def test_default_upload_pool_has_four_workers(self):
         self.garmin.get_activity_ids.return_value = [11, 22]

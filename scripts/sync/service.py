@@ -15,7 +15,7 @@ from utils.sync_progress import FailureSummary, SyncProgress
 from utils.activity_scan import ScanState
 from utils.sync_timing import StageTimings
 from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, error_chain, is_garmin_auth_error, network_error_detail
-from .transfer import ActivityTransfer, ArchiveCache
+from .transfer import ActivityTransfer, ArchiveCache, TransferResult
 
 
 def error_detail(error: Exception) -> str:
@@ -132,6 +132,13 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
                 failures.add(failed_stage, error_detail(error))
             progress.advance(error is None)
 
+        def consume_result(activity_id: int, result: TransferResult, *, successes_committed: bool = False) -> None:
+            finish_activity(activity_id, result.stage, result.error, successes_committed=successes_committed)
+            if result.error is not None:
+                # Worker frames can point back to the Future holding this result and its response body.
+                for cause in error_chain(result.error):
+                    cause.with_traceback(None)
+
         def drain_uploads(block=False):
             if not futures:
                 return
@@ -149,11 +156,7 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
                     # Retry the idempotent updates individually to isolate a failing row.
                     pass
             for activity_id, result in results:
-                finish_activity(activity_id, result.stage, result.error, successes_committed=committed)
-                if result.error is not None:
-                    # Worker frames point back to the Future holding this result and its response body.
-                    for cause in error_chain(result.error):
-                        cause.with_traceback(None)
+                consume_result(activity_id, result, successes_committed=committed)
 
         stage = "准备上传"
         try:
@@ -177,10 +180,12 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
 
         transfer = ActivityTransfer(garmin_client, importer, cache, download_slots, timings)
 
-        if len(pending_ids) == 1:
-            # A lone transfer can reuse the scanning thread's Personal API session.
-            result = transfer.run(pending_ids[0])
-            finish_activity(result.activity_id, result.stage, result.error, successes_committed=False)
+        if len(pending_ids) == 1 or max_workers == 1:
+            # Serial transfers can reuse the scanning thread's Personal API session.
+            for activity_id in pending_ids:
+                consume_result(activity_id, transfer.run(activity_id))
+                if persistence_error is not None:
+                    break
         else:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 for activity_id in pending_ids:
