@@ -455,6 +455,23 @@ class SyncAccountsTest(unittest.TestCase):
             forward("updated-private+#")
         self.assertEqual(output.getvalue(), "[account_a] [REDACTED]\n")
 
+    def test_long_worker_line_preserves_identifiers_and_redacts_adjacent_addresses_and_fields(self):
+        prefix = "trace: " + "x" * 30000
+        field = "session-" + "a" * 30000 + "Token-id"
+        line = f"{prefix} a@b+c@d {field}=synthetic"
+        script = (
+            "import sys\n"
+            "from scripts.sync_accounts import redact\n"
+            "sys.stdout.write(redact(sys.stdin.read(), {}))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-S", "-c", script],
+            cwd=account_config.runtime_config.PROJECT_ROOT, env={},
+            input=line, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"{prefix} [REDACTED][REDACTED] {field}=[REDACTED]")
+
     def test_worker_output_preserves_all_redaction_variants(self):
         env = {
             "GARMIN_EMAIL": "garmin@example.invalid",

@@ -71,9 +71,16 @@ def _prepare_redactor(env: dict[str, str]) -> Callable[[str], str]:
     def redact_line(line: str) -> str:
         for value in ordered_variants:
             line = line.replace(value, "[REDACTED]")
-        line = re.sub(r"[\w.+-]+@[\w.-]+", "[REDACTED]", line)
+        if "@" in line:
+            # Consume each candidate once, even when it has no domain.
+            line = re.sub(r"[\w.+-]+(@[\w.-]+)?",
+                          lambda match: "[REDACTED]" if match[1] else match[0], line)
+        if ":" not in line and "=" not in line:
+            return line
+        # Only the start of a field needs to scan its entire name for "token".
         return re.sub(
-            r"(?i)((?:[\w-]*token[\w-]*|api[_-]?key|password|secret|authorization|email|username)[\"']?\s*[:=]\s*).+",
+            r"(?i)((?:(?<![\w-])(?=[\w-]*token)[\w-]+|api[_-]?key|password|secret|"
+            r"authorization|email|username)[\"']?\s*[:=]\s*).+",
             r"\1[REDACTED]", line,
         )
 
