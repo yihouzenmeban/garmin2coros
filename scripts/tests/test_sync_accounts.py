@@ -385,6 +385,84 @@ class SyncAccountsTest(unittest.TestCase):
             self.assertNotIn("proxy-pass", result)
             self.assertNotIn("password%2B", result)
 
+    def test_worker_output_prepares_redaction_once_for_repeated_lines(self):
+        env = {"GARMIN_PASSWORD": "fake password+#", "HTTPS_PROXY": "http://user:proxy-pass@proxy.invalid"}
+        output = TerminalOutput()
+        with patch.object(sync_accounts, "quote", wraps=sync_accounts.quote) as quote, \
+             patch.object(sync_accounts, "urlsplit", wraps=sync_accounts.urlsplit) as urlsplit:
+            with sync_accounts.worker_output("account_a", env, stream=output) as forward:
+                for line in ("fake password+#", "fake%20password%2B%23", "fake+password%2B%23", "proxy-pass"):
+                    forward(line)
+        self.assertEqual(output.getvalue(), "[account_a] [REDACTED]\n" * 4)
+        self.assertEqual(quote.call_count, 4)
+        self.assertEqual(urlsplit.call_count, 1)
+
+    def test_worker_output_refreshes_redaction_when_environment_changes(self):
+        env = {"GARMIN_PASSWORD": "first-private+#"}
+        output = TerminalOutput()
+        with sync_accounts.worker_output("account_a", env, stream=output) as forward:
+            forward("first-private+#")
+            env["GARMIN_PASSWORD"] = "second-private+#"
+            forward("second-private%2B%23")
+            env["HTTPS_PROXY"] = "http://new-user:new-proxy@proxy.invalid"
+            forward("new-user new-proxy")
+            del env["GARMIN_PASSWORD"]
+            env["COROS_PASSWORD"] = "third-private+#"
+            forward("third-private%2B%23")
+        self.assertEqual(output.getvalue(), "[account_a] [REDACTED]\n" * 2
+                         + "[account_a] [REDACTED] [REDACTED]\n"
+                         + "[account_a] [REDACTED]\n")
+
+    def test_worker_output_keeps_redaction_scoped_to_each_account(self):
+        first_env = {"GARMIN_PASSWORD": "synthetic-first-private"}
+        second_env = {"GARMIN_PASSWORD": "synthetic-second-private"}
+        first_output, second_output = TerminalOutput(), TerminalOutput()
+        line = "synthetic-first-private synthetic-second-private"
+        with sync_accounts.worker_output("account_a", first_env, stream=first_output) as first, \
+             sync_accounts.worker_output("account_b", second_env, stream=second_output) as second:
+            first(line)
+            second(line)
+            first(line)
+        self.assertEqual(first_output.getvalue(), "[account_a] [REDACTED] synthetic-second-private\n" * 2)
+        self.assertEqual(second_output.getvalue(), "[account_b] synthetic-first-private [REDACTED]\n")
+
+    def test_worker_output_retries_redaction_preparation_after_failure(self):
+        env = {"GARMIN_PASSWORD": "first-private+#"}
+        output = TerminalOutput()
+        with sync_accounts.worker_output("account_a", env, stream=output) as forward:
+            env["GARMIN_PASSWORD"] = "updated-private+#"
+            with patch.object(sync_accounts, "quote", side_effect=ValueError("synthetic failure")):
+                with self.assertRaises(ValueError):
+                    forward("updated-private+#")
+            forward("updated-private+#")
+        self.assertEqual(output.getvalue(), "[account_a] [REDACTED]\n")
+
+    def test_worker_output_preserves_all_redaction_variants(self):
+        env = {
+            "GARMIN_EMAIL": "garmin@example.invalid",
+            "COROS_EMAIL": "coros@example.invalid",
+            "GARMIN_PASSWORD": "shared-private+#",
+            "COROS_PASSWORD": "shared-private+#-extended",
+            "GARMIN_TOKEN_SALT": "first-salt\nsecond-salt",
+            "GARMIN_PERSONAL_API_KEY": "synthetic-api+#",
+            "https_proxy": "http://proxy-user:proxy-private@proxy.invalid",
+            "ALL_PROXY": "http://[invalid",
+        }
+        private = [*env.values(), "first-salt", "second-salt", "proxy-user", "proxy-private"]
+        lines = [variant for value in private
+                 for variant in (value, sync_accounts.quote(value, safe=""), sync_accounts.quote_plus(value))]
+        lines.extend(["unknown@example.invalid", "Authorization: Bearer unknown-private",
+                      '{"oauth1_token": "unknown-private"}', "api_key=unknown-private"])
+        output = TerminalOutput()
+        with sync_accounts.worker_output("account_a", env, stream=output) as forward:
+            for line in lines:
+                forward(line)
+        expected = ["[account_a] [REDACTED]"] * (len(lines) - 3)
+        expected.extend(["[account_a] Authorization: [REDACTED]",
+                         '[account_a] {"oauth1_token": [REDACTED]',
+                         "[account_a] api_key=[REDACTED]"])
+        self.assertEqual(output.getvalue().splitlines(), expected)
+
     def test_terminal_progress_updates_one_line_and_preserves_group_prefix(self):
         output = TerminalOutput()
         lines = ["同步进度：0/2\n", "同步进度：1/2\n", "同步进度：2/2\n", "同步结果：成功 2 条，失败 0 条\n"]

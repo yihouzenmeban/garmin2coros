@@ -52,7 +52,7 @@ def worker_command(mode: str, refresh_token: str | None = None) -> list[str]:
     return [sys.executable, str(PROJECT_ROOT / "scripts" / "worker.py"), *([] if mode == "default" else [mode])]
 
 
-def redact(line: str, env: dict[str, str]) -> str:
+def _prepare_redactor(env: dict[str, str]) -> Callable[[str], str]:
     private = []
     for key, value in env.items():
         if not value:
@@ -67,13 +67,22 @@ def redact(line: str, env: dict[str, str]) -> str:
             except ValueError:
                 pass
     variants = {part for value in private for part in (value, quote(value, safe=""), quote_plus(value), *value.splitlines()) if part}
-    for value in sorted(variants, key=len, reverse=True):
-        line = line.replace(value, "[REDACTED]")
-    line = re.sub(r"[\w.+-]+@[\w.-]+", "[REDACTED]", line)
-    return re.sub(
-        r"(?i)((?:[\w-]*token[\w-]*|api[_-]?key|password|secret|authorization|email|username)[\"']?\s*[:=]\s*).+",
-        r"\1[REDACTED]", line,
-    )
+    ordered_variants = sorted(variants, key=len, reverse=True)
+
+    def redact_line(line: str) -> str:
+        for value in ordered_variants:
+            line = line.replace(value, "[REDACTED]")
+        line = re.sub(r"[\w.+-]+@[\w.-]+", "[REDACTED]", line)
+        return re.sub(
+            r"(?i)((?:[\w-]*token[\w-]*|api[_-]?key|password|secret|authorization|email|username)[\"']?\s*[:=]\s*).+",
+            r"\1[REDACTED]", line,
+        )
+
+    return redact_line
+
+
+def redact(line: str, env: dict[str, str]) -> str:
+    return _prepare_redactor(env)(line)
 
 
 @contextmanager
@@ -85,10 +94,16 @@ def worker_output(
     terminal = interactive and output.isatty()
     progress_active = False
     width = 0
+    redaction_env = env.copy()
+    redact_line = _prepare_redactor(redaction_env)
 
     def forward(line: str) -> None:
-        nonlocal progress_active, width
-        safe_line = redact(line.rstrip(), env)
+        nonlocal progress_active, width, redaction_env, redact_line
+        if env != redaction_env:
+            updated_env = env.copy()
+            redact_line = _prepare_redactor(updated_env)
+            redaction_env = updated_env
+        safe_line = redact_line(line.rstrip())
         message = f"[{account_id}] {safe_line}"
         if terminal and safe_line.startswith(PROGRESS_PREFIX):
             output.write("\r" + message.ljust(width))
