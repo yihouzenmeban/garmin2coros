@@ -28,6 +28,33 @@ def _batch_known(connection: sqlite3.Connection, batch: tuple[int, ...]) -> bool
     return count == len(batch)
 
 
+def _ensure_activity_index(connection: sqlite3.Connection) -> None:
+    # Counting known IDs requires one row per ID, even in databases with a reused index name.
+    indexes = connection.execute("PRAGMA index_list(garmin_activity)").fetchall()
+    for _, name, unique, _, partial in indexes:
+        if name.lower() != "garmin_activity_unique_id":
+            continue
+        columns = [row[2] for row in connection.execute("PRAGMA index_info(garmin_activity_unique_id)")]
+        if unique and not partial and columns == ["activity_id"]:
+            return
+        connection.execute("DROP INDEX garmin_activity_unique_id")
+        break
+
+    unique_index = "CREATE UNIQUE INDEX garmin_activity_unique_id ON garmin_activity(activity_id)"
+    try:
+        connection.execute(unique_index)
+    except sqlite3.IntegrityError:
+        # Only legacy databases with duplicates need a full pass. A recorded success wins.
+        duplicates = connection.execute('''SELECT activity_id, MIN(id),
+            MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
+            FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
+        for activity_id, retained_id, synced, failed in duplicates:
+            status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
+            connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
+            connection.execute("DELETE FROM garmin_activity WHERE activity_id=? AND id<>?", (activity_id, retained_id))
+        connection.execute(unique_index)
+
+
 class SyncRepository:
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
@@ -43,7 +70,10 @@ class SyncRepository:
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialized = False
         with closing(sqlite3.connect(self.path)) as connection, connection:
+            # Include schema changes in the same transaction as any data repairs.
+            connection.execute("BEGIN")
             connection.execute('''CREATE TABLE IF NOT EXISTS garmin_activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 activity_id INTEGER NOT NULL,
@@ -57,19 +87,7 @@ class SyncRepository:
                                      ("next_retry_at", "REAL NOT NULL DEFAULT 0")):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE garmin_activity ADD COLUMN {name} {definition}")
-            unique_index = "CREATE UNIQUE INDEX IF NOT EXISTS garmin_activity_unique_id ON garmin_activity(activity_id)"
-            try:
-                connection.execute(unique_index)
-            except sqlite3.IntegrityError:
-                # Only legacy databases with duplicates need a full pass. A recorded success wins.
-                duplicates = connection.execute('''SELECT activity_id, MIN(id),
-                    MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
-                    FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
-                for activity_id, retained_id, synced, failed in duplicates:
-                    status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
-                    connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
-                    connection.execute("DELETE FROM garmin_activity WHERE activity_id=? AND id<>?", (activity_id, retained_id))
-                connection.execute(unique_index)
+            _ensure_activity_index(connection)
             connection.execute("DROP INDEX IF EXISTS garmin_activity_activity_id")
             connection.execute("CREATE INDEX IF NOT EXISTS garmin_activity_queue ON garmin_activity(is_sync_coros,next_retry_at,id)")
             connection.execute("""CREATE INDEX IF NOT EXISTS garmin_activity_pending_queue

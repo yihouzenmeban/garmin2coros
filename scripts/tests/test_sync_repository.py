@@ -127,6 +127,43 @@ class SyncRepositoryTest(unittest.TestCase):
                 "SELECT is_sync_coros,retry_count FROM garmin_activity ORDER BY id"
             ).fetchall(), [(0, 0)] * 3)
 
+    def test_migration_repairs_misdefined_activity_index_before_counting_known_ids(self):
+        for kind, definition in (
+            ("INDEX", "(activity_id)"),
+            ("UNIQUE INDEX", "(activity_id) WHERE is_sync_coros=1"),
+            ("UNIQUE INDEX", "(activity_id, is_sync_coros)"),
+        ):
+            with self.subTest(definition=definition):
+                with closing(sqlite3.connect(self.path)) as connection, connection:
+                    connection.execute("DELETE FROM garmin_activity")
+                    connection.execute("DROP INDEX garmin_activity_unique_id")
+                    connection.execute(f"CREATE {kind} garmin_activity_unique_id ON garmin_activity{definition}")
+                    connection.executemany(
+                        "INSERT INTO garmin_activity(activity_id,is_sync_coros) VALUES (?,?)",
+                        [(11, 0), (11, 1)],
+                    )
+                self.repository.initialize()
+                self.assertFalse(self.repository.contains_all([11, 22]))
+                self.repository.save_activities([11, 22])
+                self.assertEqual(self.repository.pending_ids(), [22])
+                with closing(sqlite3.connect(self.path)) as connection:
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        connection.execute("INSERT INTO garmin_activity(activity_id) VALUES (11)")
+
+    def test_failed_migration_preserves_existing_index_and_rows(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("DROP INDEX garmin_activity_unique_id")
+            connection.execute("CREATE INDEX garmin_activity_unique_id ON garmin_activity(activity_id)")
+            connection.executemany("INSERT INTO garmin_activity(activity_id) VALUES (?)", [(11,), (11,)])
+            connection.execute("""CREATE TRIGGER reject_delete BEFORE DELETE ON garmin_activity
+                BEGIN SELECT RAISE(ABORT, 'interrupted migration'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted migration"):
+            self.repository.initialize()
+        with closing(sqlite3.connect(self.path)) as connection:
+            indexes = {row[1]: row[2] for row in connection.execute("PRAGMA index_list(garmin_activity)")}
+            self.assertEqual(indexes["garmin_activity_unique_id"], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM garmin_activity").fetchone(), (2,))
+
     def test_migration_deduplicates_preserves_success_and_is_idempotent(self):
         old_path = self.path.with_name("legacy.db")
         with closing(sqlite3.connect(old_path)) as connection, connection:
