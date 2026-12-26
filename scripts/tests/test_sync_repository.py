@@ -116,6 +116,29 @@ class SyncRepositoryTest(unittest.TestCase):
             ).fetchall()
         self.assertEqual(rows, [(1, 1000), (2, 1060), (3, 1120), (41, 87400)])
 
+    def test_failed_commit_and_rollback_release_writer_lock_before_next_update(self):
+        def reject_transaction_end(action, argument, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and argument in ("COMMIT", "ROLLBACK"):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.repository.save_activities([11, 22])
+        self.addCleanup(self.repository.close)
+        with closing(sqlite3.connect(self.path)) as session:
+            with patch.object(sqlite3, "connect", return_value=session):
+                self.repository.initialize(keep_open=True)
+            session.set_authorizer(reject_transaction_end)
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.repository.mark_synced(11)
+            with closing(sqlite3.connect(self.path, timeout=0)) as observer, observer:
+                observer.execute("BEGIN IMMEDIATE")
+                self.assertEqual(observer.execute(
+                    "SELECT is_sync_coros FROM garmin_activity WHERE activity_id=11"
+                ).fetchone(), (0,))
+            self.repository.mark_failed(11)
+            self.repository.mark_synced(22)
+            self.assertEqual(self.repository.pending_ids(), [11])
+
     def test_failed_batch_rolls_back_retry_counts(self):
         self.repository.save_activities([1, 2, 3])
         with closing(sqlite3.connect(self.path)) as connection:

@@ -1,4 +1,4 @@
-from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager
 from enum import IntEnum
 from itertools import islice
 from pathlib import Path
@@ -64,11 +64,6 @@ class SyncRepository:
         self._initialized = False
         self._session: sqlite3.Connection | None = None
 
-    def _database(self) -> AbstractContextManager[sqlite3.Connection]:
-        if self._session is not None:
-            return nullcontext(self._session)
-        return closing(sqlite3.connect(self.path))
-
     def close(self) -> None:
         if self._session is not None:
             self._session.close()
@@ -76,19 +71,29 @@ class SyncRepository:
             self._initialized = False
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        connection = self._session or sqlite3.connect(self.path)
+        try:
+            with connection:
+                yield connection
+        finally:
+            if self._session is None:
+                connection.close()
+            elif connection.in_transaction:
+                # A failed rollback can leave the writer lock and uncommitted changes behind.
+                self.close()
+
+    def _connection(self) -> AbstractContextManager[sqlite3.Connection]:
         if not self._initialized:
             self.initialize()
-        # Only the connection is shared. Each operation commits or rolls back independently.
-        with self._database() as connection, connection:
-            yield connection
+        return self._transaction()
 
     def initialize(self, *, keep_open: bool = False) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialized = False
         if keep_open and self._session is None:
             self._session = sqlite3.connect(self.path)
-        with self._database() as connection, connection:
+        with self._transaction() as connection:
             # Include schema changes in the same transaction as any data repairs.
             connection.execute("BEGIN")
             connection.execute('''CREATE TABLE IF NOT EXISTS garmin_activity (
