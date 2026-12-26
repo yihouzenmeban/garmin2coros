@@ -88,9 +88,10 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
         download_slots = threading.BoundedSemaphore(settings.options.download_workers)
         futures = {}
         needs_auth = False
+        persistence_error = None
 
         def finish_activity(activity_id, failed_stage, error):
-            nonlocal stage, needs_auth
+            nonlocal stage, needs_auth, persistence_error
             if failed_stage == "下载" and error is not None and is_garmin_auth_error(error):
                 needs_auth = True
             if error is None:
@@ -105,7 +106,14 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
                     failed_stage, error = stage, update_error
             if error is not None:
                 stage = "记录同步失败"
-                garmin_db.mark_failed(activity_id, immediate=failed_stage == "下载" and is_garmin_auth_error(error))
+                immediate = failed_stage == "下载" and is_garmin_auth_error(error)
+                try:
+                    garmin_db.mark_failed(activity_id, immediate=immediate)
+                except Exception as write_error:
+                    # Stop scheduling, but persist other imports already accepted by COROS.
+                    if persistence_error is None:
+                        persistence_error = write_error
+                    return
                 failures.add(failed_stage, error_detail(error))
             progress.advance(error is None)
 
@@ -144,11 +152,16 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
             for activity_id in pending_ids:
                 if len(futures) >= max_workers:
                     drain_uploads(block=True)
+                if persistence_error is not None:
+                    break
                 futures[pool.submit(transfer.run, activity_id)] = activity_id
                 drain_uploads()
             while futures:
                 drain_uploads(block=True)
 
+        if persistence_error is not None:
+            stage = "记录同步失败"
+            raise persistence_error
         failures.write()
         print(
             f"同步结果：成功 {progress.succeeded} 条，失败 {progress.failed} 条",

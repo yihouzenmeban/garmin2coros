@@ -307,6 +307,44 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(self.sync_status(22), 1)
         self.assertIn("同步结果：成功 1 条，失败 1 条", output)
 
+    def test_failed_status_write_drains_active_imports_before_retry(self):
+        self.garmin.get_activity_ids.return_value = [11, 22, 33]
+        second_started = threading.Event()
+        allow_second = threading.Event()
+        mark_failed = self.database.mark_failed
+
+        def import_activity(object_key, checksum, filename, size, **kwargs):
+            if filename == "11.zip":
+                self.assertTrue(second_started.wait(2))
+            if filename == "22.zip":
+                second_started.set()
+                self.assertTrue(allow_second.wait(2))
+            return True
+
+        def record_failure(activity_id, **kwargs):
+            allow_second.set()
+            mark_failed(activity_id, **kwargs)
+
+        with closing(sqlite3.connect(self.database.path)) as connection:
+            connection.execute("""CREATE TRIGGER reject_first BEFORE UPDATE ON garmin_activity
+                WHEN OLD.activity_id=11 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            self.coros.uploadActivity.side_effect = import_activity
+            with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "2"}), \
+                 patch.object(self.database, "mark_failed", side_effect=record_failure):
+                code, _, errors = self.run_sync()
+            connection.execute("DROP TRIGGER reject_first")
+
+        self.assertEqual(code, 1)
+        self.assertIn("记录同步失败", errors)
+        self.assertEqual(self.coros.uploadActivity.call_count, 2)
+        self.assertEqual(self.database.pending_ids(), [11, 33])
+        self.assertTrue((self.database_dir / "fit" / "11.zip").exists())
+        self.assertFalse((self.database_dir / "fit" / "22.zip").exists())
+        self.coros.uploadActivity.reset_mock(side_effect=True)
+        self.assertEqual(self.run_sync()[0], 0)
+        self.assertCountEqual([call.args[2] for call in self.coros.uploadActivity.call_args_list],
+                              ["11.zip", "33.zip"])
+
     def test_uploads_overlap_with_bounded_downloads_and_main_thread_database_writes(self):
         self.garmin.get_activity_ids.return_value = [11, 22, 33, 44]
         owner = threading.get_ident()
