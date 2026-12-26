@@ -1,5 +1,4 @@
 import argparse
-import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -128,6 +127,8 @@ def worker_output(
 async def run_worker(
     account: Account, mode: str, refresh_token: str | None = None, interactive: bool = True,
 ) -> int:
+    import asyncio
+
     env = worker_environment(account, state_root=DEFAULT_STATE_ROOT)
     if refresh_token:
         env["GARMIN_BROWSER_HEADLESS"] = "1" if mode == "--headless-only" else "0"
@@ -165,6 +166,8 @@ async def run_worker(
 async def run_accounts(
     accounts: list[Account], mode: str, refresh_token: str | None, jobs: int,
 ) -> int:
+    import asyncio
+
     semaphore = asyncio.Semaphore(jobs)
     interactive = min(jobs, len(accounts)) == 1
 
@@ -270,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
             prepare_runtime(browser_required=False)
         else:
             prepare_runtime(browser_required=False, backends=backends)
+
+        import asyncio
         return asyncio.run(run_accounts(selected, mode, arguments.refresh_token, arguments.jobs))
     except FileExistsError:
         print("配置已存在，未覆盖。", file=sys.stderr)

@@ -319,6 +319,24 @@ class SyncAccountsTest(unittest.TestCase):
         self.assertIn("--account", result.stdout)
         self.assertIn("--migrate-legacy", result.stdout)
 
+    def test_list_reads_configuration_without_loading_the_async_scheduler(self):
+        self.write_config(disabled=True)
+        script = (
+            "import sys\n"
+            "sys.modules['asyncio'] = None\n"
+            "from scripts.sync_accounts import main\n"
+            "raise SystemExit(main())\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-S", "-c", script, "--list", "--config", str(self.config)],
+            cwd=account_config.runtime_config.PROJECT_ROOT, env={},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account_a: 停用", result.stdout)
+        self.assertIn("account_b: 启用", result.stdout)
+        self.assertNotIn("@example.invalid", result.stdout)
+
     def test_json_configuration_is_required_before_any_worker_starts(self):
         profile = account_config.parse_config({"accounts": [account_data()]})[0]
         with patch.dict(os.environ, profile.env, clear=True), \
