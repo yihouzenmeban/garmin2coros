@@ -1,4 +1,4 @@
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from enum import IntEnum
 from itertools import islice
 from pathlib import Path
@@ -60,18 +60,33 @@ class SyncRepository:
         self.path = Path(path)
         self.clock = clock
         self._initialized = False
+        self._session: sqlite3.Connection | None = None
+
+    def _database(self) -> AbstractContextManager[sqlite3.Connection]:
+        if self._session is not None:
+            return nullcontext(self._session)
+        return closing(sqlite3.connect(self.path))
+
+    def close(self) -> None:
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+            self._initialized = False
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         if not self._initialized:
             self.initialize()
-        with closing(sqlite3.connect(self.path)) as connection, connection:
+        # Only the connection is shared. Each operation commits or rolls back independently.
+        with self._database() as connection, connection:
             yield connection
 
-    def initialize(self) -> None:
+    def initialize(self, *, keep_open: bool = False) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialized = False
-        with closing(sqlite3.connect(self.path)) as connection, connection:
+        if keep_open and self._session is None:
+            self._session = sqlite3.connect(self.path)
+        with self._database() as connection, connection:
             # Include schema changes in the same transaction as any data repairs.
             connection.execute("BEGIN")
             connection.execute('''CREATE TABLE IF NOT EXISTS garmin_activity (

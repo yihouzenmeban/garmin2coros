@@ -31,6 +31,7 @@ def report_failure(stage: str, error: Exception) -> None:
 def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = None) -> int:
     print(f"[sync] 模块加载耗时：{module_load_seconds:.2f}s", flush=True)
     timings = StageTimings()
+    garmin_db = None
     garmin_client = None
     importer = None
     coros_client = None
@@ -38,7 +39,7 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
     try:
         settings = settings or load_worker_settings()
         garmin_db = SyncRepository(settings.paths.database)
-        garmin_db.initialize()
+        garmin_db.initialize(keep_open=True)
         cache = ArchiveCache(settings.paths.fit_dir)
         garmin_client = create_garmin_client(settings.garmin, token_path=settings.paths.token_file)
 
@@ -157,7 +158,7 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
         report_failure(stage, error)
         return GARMIN_AUTH_EXIT_CODE if stage in {"获取 Garmin 运动", "Garmin 登录", "准备下载会话"} and is_garmin_auth_error(error) else 1
     finally:
-        for resource, method in ((garmin_client, "close_downloads"),
+        for resource, method in ((garmin_db, "close"), (garmin_client, "close_downloads"),
                                  (importer, "close"), (coros_client, "close")):
             if resource is not None:
                 try:

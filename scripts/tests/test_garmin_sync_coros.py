@@ -115,6 +115,42 @@ class GarminSyncCorosTest(unittest.TestCase):
             access_token="test-login-token", region_id=2,
         )
 
+    def test_one_connection_per_sync_commits_each_result_before_cache_cleanup(self):
+        self.garmin.getAllActivities.return_value = [{"activityId": i} for i in (11, 22, 33)]
+        connect = sqlite3.connect
+        connections = []
+        committed = []
+
+        def open_database(path):
+            connection = connect(path)
+            connections.append(connection)
+            return connection
+
+        def check_commit(activity_id):
+            status = observer.execute(
+                "SELECT is_sync_coros FROM garmin_activity WHERE activity_id=?", (activity_id,)
+            ).fetchone()
+            committed.append((activity_id, status))
+
+        with closing(connect(self.database.path)) as observer, \
+             patch("sync.repository.sqlite3.connect", side_effect=open_database), \
+             patch("sync.service.ArchiveCache.remove", side_effect=check_commit):
+            code, _, errors = self.run_sync()
+        self.assertEqual(code, 0, errors)
+        self.assertCountEqual(committed, [(11, (1,)), (22, (1,)), (33, (1,))])
+        self.assertEqual(len(connections), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connections[0].execute("SELECT 1")
+
+    def test_sync_closes_database_after_login_failure(self):
+        self.garmin.ensure_login.side_effect = RuntimeError("synthetic failure")
+        with closing(sqlite3.connect(self.database.path)) as connection, \
+             patch("sync.repository.sqlite3.connect", return_value=connection):
+            code, _, _ = self.run_sync()
+            self.assertEqual(code, 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+
     def test_cleanup_failure_does_not_hide_committed_sync_result(self):
         self.garmin.close_downloads.side_effect = RuntimeError("synthetic-private-error")
         self.storage.close.side_effect = RuntimeError("synthetic-private-error")
