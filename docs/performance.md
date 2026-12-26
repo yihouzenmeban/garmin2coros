@@ -202,10 +202,11 @@ STS 一次重放和再次失败传播。实际耗时受带宽和往返时间影�
 
 ### Python 冷启动与依赖加载
 
-macOS、Python 3.14.3。清空继承环境，禁用 Garth 遥测和网络，用 `.venv/bin/python -I -B -c`
-运行 `pass` 或将 `scripts` 加到 `sys.path` 首位后按表导入。每项预热一次，再逐轮打乱顺序
-（种子 20261226），每项运行 15 个独立进程。用 `perf_counter_ns()` 在父进程计启动至退出、
-子进程计最后一次导入，分别取中位数。未清空文件缓存，各行共享依赖，耗时不能相加。
+macOS、Python 3.14.3。复测用空白环境，将 `GARTH_TELEMETRY_ENABLED` 和
+`GARTH_TELEMETRY_SEND_TO_LOGFIRE` 均设为 `false`。`.venv/bin/python -I -B -c` 空跑 `pass`，
+导入组用审计钩子禁止联网，执行 `sys.path.insert(0, 'scripts')` 后按表依次导入。
+每项预热一次，随后用 `random.Random(20261226)` 每轮打乱表中顺序，串行跑 15 轮，每项每轮新建进程。
+用 `perf_counter_ns()` 分别计时整个 `subprocess.run()` 和子进程内最后一条 `import`，取中位数。
 
 | 导入顺序 | 进程总耗时 ms | 最后一次导入 ms |
 | --- | ---: | ---: |
@@ -218,10 +219,13 @@ macOS、Python 3.14.3。清空继承环境，禁用 Garth 遥测和网络，用 
 | `worker` → `sync.service` → Personal API | 97.04 | 17.26 |
 | `worker` → `sync.service` → Garth | 449.63 | 327.54 |
 
-本地 Garth 为 0.7.10，`requirements-garmin-legacy.txt` 锁定 0.8.0。按末两行各另测 5 次，
-后端导入前后 `sys.modules` 新增的非空条目分别为 89 和 702，后者含 59 个 `logfire` 模块。
-可先在锁定版复核能否跳过未启用的遥测依赖。延迟导入会推迟依赖报错，必用模块的开销仍在。
-本轮未执行同步，无法推算端到端加速比。
+同一进程会复用已加载的依赖，单项耗时不能相加。末两行逐次计算后端导入占进程总耗时的比例，
+中位数分别为 14.5% 和 73.6%。另对两个后端各测 5 次，导入时 `sys.modules` 分别新增 89 和 702 个
+非空条目，后者含 59 个 `logfire` 模块。未清空文件缓存，未执行同步，无法推算端到端加速比。
+
+本地 Garth 为 0.7.10，`requirements-garmin-legacy.txt` 锁定 0.8.0。
+可先在锁定版用 `-X importtime` 排查关闭遥测后仍加载的可选依赖。
+延迟导入会推迟依赖报错，必用模块的开销仍在。
 
 后续候选包括正常批量导入的数据库提交成本（保持提交后清理）、重复 ZIP 校验、上传会话复用及故障恢复。
 
