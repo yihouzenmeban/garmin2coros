@@ -11,6 +11,35 @@ class ExpiredCredentialsError(RuntimeError):
 
 
 class UploadCredentialsTest(unittest.TestCase):
+    def test_completed_upload_can_return_while_another_worker_refreshes(self):
+        started = threading.Event()
+        refreshing = threading.Event()
+        resume = threading.Event()
+
+        def load():
+            if not started.is_set():
+                return "old"
+            refreshing.set()
+            self.assertTrue(resume.wait(5))
+            return "new"
+
+        def finish(session):
+            started.set()
+            self.assertTrue(refreshing.wait(5))
+            return session
+
+        manager = CredentialManager(load)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            completed = pool.submit(manager.run, finish)
+            try:
+                self.assertTrue(started.wait(5))
+                retry = pool.submit(manager.run, Mock(side_effect=[ExpiredCredentialsError(), "uploaded"]))
+                self.assertTrue(refreshing.wait(5))
+                self.assertEqual(completed.result(timeout=2), "old")
+            finally:
+                resume.set()
+            self.assertEqual(retry.result(timeout=5), "uploaded")
+
     def test_concurrent_expiration_refreshes_once_and_replays_each_upload(self):
         loader = Mock(side_effect=["old-session", "new-session"])
         manager = CredentialManager(loader)

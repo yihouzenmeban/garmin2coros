@@ -1,13 +1,21 @@
-import oss2
+from contextlib import ExitStack
+from dataclasses import dataclass, field
 import os
 import threading
 
+import oss2
 from oss2 import SizedFileAdapter, determine_part_size
 from oss2.models import PartInfo
 from oss.coros_sts_client import fetch_sts_credentials
 from oss.credentials import CredentialManager, UploadSession
 from oss.sts_token_error import StsTokenError
 from utils.http_client_utils import build_http_client
+
+
+@dataclass(frozen=True)
+class _AliSession(UploadSession):
+    local: threading.local = field(default_factory=threading.local)
+    clients: ExitStack = field(default_factory=ExitStack)
 
 
 class AliOssClient:
@@ -29,11 +37,9 @@ class AliOssClient:
         self.access_key_secret = None
         self.req = build_http_client()
         self.client = None
-        self._upload_clients = threading.local()
         self.v = v
-        self._clients = []
         self._clients_lock = threading.Lock()
-        self._credentials = CredentialManager(self.initClient)
+        self._credentials = CredentialManager(self.initClient, on_close=lambda session: session.clients.close())
         self._credentials.get()
 
     def initClient(self):
@@ -60,27 +66,25 @@ class AliOssClient:
 
         auth = oss2.StsAuth(self.access_key_id, self.access_key_secret, self.security_token)
         self.client = oss2.Bucket(auth, f"https://{region}.aliyuncs.com", self.bucket, connect_timeout=30)
-        with self._clients_lock:
-            self._clients.append(self.client)
-        session = UploadSession(self.bucket, self.client)
-        self._upload_clients.session = session
-        self._upload_clients.client = self.client
+        session = _AliSession(self.bucket, self.client)
+        session.clients.callback(self.client.session.session.close)
+        session.local.client = self.client
         return session
 
-    def _upload_client(self, session):
-        if getattr(self._upload_clients, "session", None) is not session:
+    def _upload_client(self, session: _AliSession):
+        if not hasattr(session.local, "client"):
             client = oss2.Bucket(session.client.auth, session.client.endpoint,
                                  session.bucket, connect_timeout=30)
             with self._clients_lock:
-                self._clients.append(client)
-            self._upload_clients.client = client
-            self._upload_clients.session = session
-        return self._upload_clients.client
+                session.clients.callback(client.session.session.close)
+            session.local.client = client
+        return session.local.client
 
     def close(self):
-        for client in self._clients:
-            client.session.session.close()
-        self.req.clear()
+        try:
+            self._credentials.close()
+        finally:
+            self.req.clear()
 
     def multipart_upload(self, filePath, fileName):
         return self._credentials.run(lambda session: self._upload(session, filePath, fileName))

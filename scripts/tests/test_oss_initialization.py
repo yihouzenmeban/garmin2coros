@@ -140,23 +140,89 @@ class OssInitializationTest(unittest.TestCase):
         self.assertEqual(self.ali_auth.call_args.args[0], "rotated-synthetic-key")
         client.close()
 
+    def test_ali_refresh_keeps_inflight_upload_then_closes_all_old_thread_clients(self):
+        started = threading.Event()
+        resume = threading.Event()
+        old, worker, fresh = Mock(), Mock(), Mock()
+        self.ali_bucket.side_effect = [old, worker, fresh]
+        expired = RuntimeError("synthetic")
+        expired.code = "SecurityTokenExpired"
+        old.put_object_from_file.side_effect = expired
+        fresh.put_object_from_file.return_value.status = 200
+
+        def slow_upload(*args):
+            started.set()
+            self.assertTrue(resume.wait(5))
+            worker.session.session.close.assert_not_called()
+            return SimpleNamespace(status=200)
+
+        worker.put_object_from_file.side_effect = slow_upload
+        client = ali_oss_client.AliOssClient(access_token="synthetic-login")
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as pool:
+            path = Path(directory) / "activity.zip"
+            path.write_bytes(b"synthetic")
+            pending = pool.submit(client.multipart_upload, str(path), "first.zip")
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(client.multipart_upload(str(path), "second.zip"), "fit_zip/second.zip")
+                worker.session.session.close.assert_not_called()
+            finally:
+                resume.set()
+            self.assertEqual(pending.result(timeout=5), "fit_zip/first.zip")
+            for bucket in (old, worker):
+                bucket.session.session.close.assert_called_once_with()
+            fresh.session.session.close.assert_not_called()
+        client.close()
+        for bucket in (old, worker, fresh):
+            bucket.session.session.close.assert_called_once_with()
+
     def test_aws_expiration_wrapped_by_transfer_sdk_refreshes_and_retries(self):
         from boto3.exceptions import S3UploadFailedError
         from botocore.exceptions import ClientError
 
         self.set_credentials({"AccessKeyId": "synthetic", "SecretAccessKey": "synthetic",
                               "SessionToken": "synthetic", "Region": "us-west-2", "Bucket": "test-bucket"})
+        old, fresh = Mock(), Mock()
+        self.aws_sdk.side_effect = [old, fresh]
         client = aws_oss_client.AwsOssClient(access_token="synthetic-login", region_id=1)
         try:
             raise ClientError({"Error": {"Code": "ExpiredToken"}}, "PutObject")
         except ClientError as cause:
             wrapped = S3UploadFailedError("synthetic")
             wrapped.__cause__ = cause
-        self.aws_sdk.return_value.upload_file.side_effect = [wrapped, None]
+        old.upload_file.side_effect = wrapped
         self.assertEqual(client.multipart_upload("activity.zip", "user/activity.zip"), "fit_zip/user/activity.zip")
         self.assertEqual(self.http.request.call_count, 2)
-        self.assertEqual(self.aws_sdk.return_value.upload_file.call_count, 2)
+        self.assertEqual(old.upload_file.call_count, 1)
+        self.assertEqual(fresh.upload_file.call_count, 1)
+        old.close.assert_called_once_with()
+        fresh.close.assert_not_called()
         client.close()
+        old.close.assert_called_once_with()
+        fresh.close.assert_called_once_with()
+
+    def test_cleanup_failure_does_not_mask_expiration_or_prevent_recovery(self):
+        self.set_credentials({"AccessKeyId": "synthetic", "SecretAccessKey": "synthetic",
+                              "SessionToken": "synthetic", "Region": "us-west-2", "Bucket": "test-bucket"})
+        old, retry, fresh = Mock(), Mock(), Mock()
+        self.aws_sdk.side_effect = [old, retry, fresh]
+        for sdk in (old, retry):
+            error = RuntimeError("expired")
+            error.code = "ExpiredToken"
+            sdk.upload_file.side_effect = error
+        old.close.side_effect = OSError("private-test-marker")
+        client = aws_oss_client.AwsOssClient(access_token="synthetic-login")
+        with self.assertRaisesRegex(RuntimeError, "expired"):
+            client.multipart_upload("activity.zip", "first.zip")
+        old.close.assert_called_once_with()
+        retry.close.assert_called_once_with()
+        self.assertEqual(client.multipart_upload("activity.zip", "next.zip"), "fit_zip/next.zip")
+        self.assertEqual(fresh.upload_file.call_count, 1)
+        with self.assertRaisesRegex(RuntimeError, "清理") as failure:
+            client.close()
+        self.assertNotIn("private-test-marker", str(failure.exception))
+        fresh.close.assert_called_once_with()
+        self.http.clear.assert_called_once_with()
 
     def test_both_clients_report_http_failure_without_decoding_html(self):
         self.http.request.return_value = SimpleNamespace(

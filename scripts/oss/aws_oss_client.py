@@ -29,8 +29,7 @@ class AwsOssClient:
     self.req = build_http_client()
     self.v = v
     self.client = None
-    self._clients = []
-    self._credentials = CredentialManager(self.initClient)
+    self._credentials = CredentialManager(self.initClient, on_close=lambda session: session.client.close())
     self._credentials.get()
   
   def initClient(self):
@@ -56,13 +55,13 @@ class AwsOssClient:
                           retries={"max_attempts": 2, "mode": "standard"}),
         )
 
-        self._clients.append(self.client)
         return UploadSession(self.bucket, self.client)
 
   def close(self):
-      for client in self._clients:
-          client.close()
-      self.req.clear()
+      try:
+          self._credentials.close()
+      finally:
+          self.req.clear()
 
   def multipart_upload(self, filePath, fileName):
       return self._credentials.run(lambda session: self._upload(session, filePath, fileName))
