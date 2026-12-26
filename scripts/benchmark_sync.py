@@ -78,7 +78,7 @@ def measure(paths: StatePaths, history: int, new: int, *, full=False, fail=False
             ((value,) for value in range(1, history + 1)),
         )
     ScanState(paths.state_dir / "garmin-scan.json").mark_complete()
-    backend = OfflineBackend(history + new)
+    backend = OfflineBackend(history)
     client = GarminClient(backend=backend)
     destination = OfflineDestination()
     log = io.StringIO()
@@ -90,9 +90,10 @@ def measure(paths: StatePaths, history: int, new: int, *, full=False, fail=False
         redirect_stdout(log), redirect_stderr(log),
     ):
         if warm:
-            if new or service.main(settings=settings) != 0:
+            if service.main(settings=settings) != 0 or destination.imports:
                 raise RuntimeError("Warm-up requires a successful sync without new activities.")
             backend.pages = 0
+        backend.total += new
         start = perf_counter()
         code = service.main(settings=settings)
         elapsed = perf_counter() - start
@@ -128,6 +129,7 @@ def main():
         ("repeat-sync", dict(history=1_000, new=0, warm=True)),
         ("repeat-sync", dict(history=args.history, new=0, warm=True)),
         ("incremental", dict(history=args.history, new=1)),
+        ("repeat-sync", dict(history=args.history, new=1, warm=True)),
         ("full", dict(history=args.history, new=0, full=True)),
         ("import", dict(history=0, new=100)),
         ("prepare-failure", dict(history=0, new=1_000, fail=True)),
