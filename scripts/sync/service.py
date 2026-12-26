@@ -14,7 +14,7 @@ from oss.sts_token_error import StsTokenError
 from utils.sync_progress import FailureSummary, SyncProgress
 from utils.activity_scan import ScanState
 from utils.sync_timing import StageTimings
-from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, is_garmin_auth_error, network_error_detail
+from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, error_chain, is_garmin_auth_error, network_error_detail
 from .transfer import ActivityTransfer, ArchiveCache
 
 
@@ -150,6 +150,10 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
                     pass
             for activity_id, result in results:
                 finish_activity(activity_id, result.stage, result.error, successes_committed=committed)
+                if result.error is not None:
+                    # Worker frames point back to the Future holding this result and its response body.
+                    for cause in error_chain(result.error):
+                        cause.with_traceback(None)
 
         stage = "准备上传"
         try:

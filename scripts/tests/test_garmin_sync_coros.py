@@ -301,6 +301,41 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.coros.uploadActivity.assert_not_called()
         self.assertIn("下载", errors)
 
+    def test_failed_transfers_release_download_data_before_the_next_job(self):
+        class Payload(bytearray):
+            status_code = 401
+
+        self.garmin.get_activity_ids.return_value = [11, 22, 33]
+        previous = []
+        released = []
+
+        def download(activity_id):
+            if previous:
+                released.append(previous[-1]() is None)
+            content = Payload(b"synthetic-private-response")
+            previous.append(weakref.ref(content))
+            if activity_id == 11:
+                return content
+            if activity_id == 22:
+                try:
+                    raise ConnectionError("UNEXPECTED_EOF_WHILE_READING")
+                except ConnectionError as cause:
+                    error = RuntimeError("private-test-marker")
+                    error.response = content
+                    raise error from cause
+            return archive_bytes()
+
+        self.garmin.downloadFitActivity.side_effect = download
+        with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "1"}):
+            code, output, errors = self.run_sync()
+        self.assertEqual(released, [True, True])
+        self.assertEqual(code, 3)
+        self.assertEqual(self.database.pending_ids(), [11, 22])
+        self.assertEqual(self.sync_status(33), 1)
+        self.assertIn("下载失败：ValueError", errors)
+        self.assertIn("下载失败：RuntimeError；UNEXPECTED_EOF_WHILE_READING", errors)
+        self.assertNotIn("private", output + errors)
+
     def test_only_garmin_authentication_failures_request_browser_recovery(self):
         from utils.sync_errors import GarminAuthenticationError
 
