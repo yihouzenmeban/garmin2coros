@@ -1,14 +1,16 @@
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts.garmin import garmin_sync_coros
 from coros.coros_client import CorosActivityUploadError
+from coros.importer import CorosImporter
 from oss.ali_oss_client import AliOssClient
 from oss.aws_oss_client import AwsOssClient
 from oss.credentials import CredentialManager, UploadSession
@@ -172,6 +174,25 @@ class CorosActivityUploadTest(unittest.TestCase):
 
         parameter = self.client.req.request.call_args.kwargs["fields"]["jsonParameter"]
         self.assertEqual(json.loads(parameter)["bucket"], "sts-selected-bucket")
+
+    def test_import_checksums_the_partial_final_block_with_bounded_reads(self):
+        content = bytes(range(256)) * 4096 + b"partial"
+        checksum = hashlib.md5(content).hexdigest()
+        self.client.userId = "test-user"
+        storage = Mock(bucket="test-bucket")
+        storage.multipart_upload.return_value = "fit_zip/test.zip"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "42.zip"
+            path.write_bytes(content)
+            reader = Mock(wraps=io.BytesIO(content))
+            with patch("utils.md5_utils.open", return_value=closing(reader)):
+                CorosImporter(self.client, storage).import_activity(42, path)
+
+        storage.multipart_upload.assert_called_once_with(str(path), f"test-user/{checksum}.zip")
+        parameter = json.loads(self.client.req.request.call_args.kwargs["fields"]["jsonParameter"])
+        self.assertEqual(parameter["md5"], checksum)
+        self.assertEqual(parameter["size"], len(content))
+        self.assertLessEqual(reader.read.call_count + reader.readinto.call_count, 18)
 
 
 class AwsActivityUploadTest(unittest.TestCase):
