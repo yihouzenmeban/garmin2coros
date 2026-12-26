@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${BASH_SOURCE[0]}" in
+  */*) ROOT_DIR="${BASH_SOURCE[0]%/*}/" ;;
+  *) ROOT_DIR="./" ;;
+esac
+ROOT_DIR="$(cd "$ROOT_DIR" && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
   if [[ -x "$ROOT_DIR/.venv/bin/python" ]]; then

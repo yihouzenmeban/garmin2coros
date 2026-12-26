@@ -139,3 +139,15 @@ bash -n run_sync.sh
 回归用例里 4 行日志的编码调用从 16 次降到 4 次。另用 100 组合成环境逐字比对 4,539 行输出。
 复测 `scripts.tests.test_sync_accounts` 和 `scripts.tests.test_personal_api_integration`，
 覆盖字段变化、账号隔离、编码变体和准备失败后重试。
+
+### 启动脚本
+
+`run_sync.sh` 使用 Bash 参数展开定位目录，省去每次调用外部 `dirname` 的进程开销。
+需要显式处理 `bash run_sync.sh` 这类没有斜杠的路径，脚本净增 4 行。
+
+macOS Bash 3.2、临时合成项目，预热后交替运行两版各 41 次，墙钟中位数为
+Shell 替身入口 10.38 → 7.22 ms，最小 Python 入口 26.04 → 23.03 ms。
+复测时用 `PYTHON_BIN` 指定仅返回退出码的临时脚本，按 `perf_counter()` 记录每次子进程耗时。
+最小 PATH 回归用例旧版因缺少 `dirname` 失败，新版通过。
+另用 44 组组合核对相对路径、绝对路径、PATH 调用、空格、解释器选择、工作目录及参数转发。
+运行 `bash -n run_sync.sh` 和 `scripts.tests.test_sync_startup` 可复核。Linux 实机待测。

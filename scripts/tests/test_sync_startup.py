@@ -3,10 +3,45 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class ShellLauncherTest(unittest.TestCase):
+    def test_launcher_preserves_paths_and_arguments_with_minimal_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / "project with spaces"
+            project.mkdir()
+            launcher = project / "run_sync.sh"
+            launcher.write_bytes((PROJECT_ROOT / "run_sync.sh").read_bytes())
+            launcher.chmod(0o700)
+            (root / "bash").symlink_to("/bin/bash")
+            python = root / "explicit python"
+            python.write_text('#!/bin/bash\nprintf \'%s\\0\' "$PWD" "$@"\nexit 23\n')
+            python.chmod(0o700)
+            env = {"PATH": str(root), "PYTHON_BIN": str(python)}
+            arguments = ["--synthetic", "two words", "", "*", "quote'\"", "line\nbreak"]
+            for command, cwd in (
+                (["/bin/bash", "run_sync.sh"], project),
+                ([str(launcher)], root),
+            ):
+                with self.subTest(command=command):
+                    result = subprocess.run(
+                        [*command, *arguments], cwd=cwd, env=env,
+                        capture_output=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 23, result.stderr.decode())
+                    self.assertEqual(result.stderr, b"")
+                    self.assertEqual(
+                        result.stdout.split(b"\0")[:-1],
+                        [os.fsencode(value) for value in (
+                            cwd, project / "scripts" / "sync_accounts.py", *arguments,
+                        )],
+                    )
 
 
 class SyncStartupTest(unittest.TestCase):
