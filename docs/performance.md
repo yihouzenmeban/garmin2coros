@@ -151,3 +151,21 @@ Shell 替身入口 10.38 → 7.22 ms，最小 Python 入口 26.04 → 23.03 ms�
 最小 PATH 回归用例旧版因缺少 `dirname` 失败，新版通过。
 另用 44 组组合核对相对路径、绝对路径、PATH 调用、空格、解释器选择、工作目录及参数转发。
 运行 `bash -n run_sync.sh` 和 `scripts.tests.test_sync_startup` 可复核。Linux 实机待测。
+
+### 阿里云分片上传
+
+将首选分片从 1 MiB 调到 5 MiB，沿用 SDK 的分片大小计算和串行上传。
+小于 5 MiB 仍用单请求，6 MiB 文件分为 5 MiB 与 1 MiB。
+每次请求有固定往返开销，增大分片可减少请求次数，代价是单次传输更长、失败重传粒度更大。
+
+| 文件 | 模拟请求数，含初始化与完成 | 减少比例 |
+| --- | ---: | ---: |
+| 6 MiB | 8 → 4 | 50% |
+| 32 MiB | 34 → 9 | 73.5% |
+| 256 MiB | 258 → 54 | 79.1% |
+
+用临时文件和 mock bucket 统计调用数，并读取各分片内容核对顺序、尾片和完成请求。
+原版触发 6 个预期失败。修改后上传、凭据和初始化相关 40 个测试通过，另验证了失败中止、
+STS 一次重放和再次失败传播。实际耗时受带宽和往返时间影响。
+复测模块为 `test_activity_upload`、`test_upload_credentials`、`test_sts_credentials`、
+`test_oss_initialization`。

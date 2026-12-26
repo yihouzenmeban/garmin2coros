@@ -99,7 +99,7 @@ class AliOssClient:
             raise AliOssError("初始化阿里云分片上传异常")
         upload_id = init_multipart_upload_result.upload_id
         # determine_part_size方法用于确定分片大小。
-        part_size = determine_part_size(total_size, preferred_size=1024 * 1024)
+        part_size = determine_part_size(total_size, preferred_size=5 * 1024 * 1024)
         parts = []
 
         # 逐个上传分片。

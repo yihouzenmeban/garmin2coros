@@ -49,6 +49,56 @@ class AliActivityUploadTest(unittest.TestCase):
             self.client.multipart_upload(str(self.path), "user/test.zip")
         self.bucket.abort_multipart_upload.assert_called_once_with("fit_zip/user/test.zip", "test-upload")
 
+    def test_upload_threshold_and_multipart_request_counts(self):
+        mib = 1024 * 1024
+        cases = (
+            (5 * mib - 1, []),
+            (5 * mib, [5 * mib]),
+            (5 * mib + 1, [5 * mib, 1]),
+            (6 * mib, [5 * mib, mib]),
+            (10 * mib, [5 * mib, 5 * mib]),
+            (32 * mib, [5 * mib] * 6 + [2 * mib]),
+            (256 * mib, [5 * mib] * 51 + [mib]),
+        )
+        for size, expected_sizes in cases:
+            with self.subTest(size=size):
+                self.bucket.reset_mock()
+                with self.path.open("wb") as output:
+                    output.truncate(size)
+
+                self.client.multipart_upload(str(self.path), "user/test.zip")
+                sizes = [call.args[3].len for call in self.bucket.upload_part.call_args_list]
+                self.assertEqual(sizes, expected_sizes)
+                self.assertEqual(self.bucket.put_object_from_file.call_count, int(not expected_sizes))
+                requests = len(expected_sizes) + 2 if expected_sizes else 1
+                self.assertEqual(len(self.bucket.method_calls), requests)
+
+    def test_multipart_preserves_bytes_tail_and_completion_order(self):
+        part_size = 5 * 1024 * 1024
+        payloads = [b"a" * part_size, b"b" * part_size, b"tail"]
+        self.path.write_bytes(b"".join(payloads))
+        received = []
+
+        def upload_part(key, upload_id, part_number, data):
+            received.append((part_number, data.read()))
+            self.assertFalse(data.read(1))
+            return SimpleNamespace(status=200, etag=f"etag-{part_number}")
+
+        self.bucket.upload_part.side_effect = upload_part
+        self.client.multipart_upload(str(self.path), "user/test.zip")
+
+        self.assertEqual(received, list(enumerate(payloads, start=1)))
+        self.assertEqual(
+            [call[0] for call in self.bucket.method_calls],
+            ["init_multipart_upload", "upload_part", "upload_part", "upload_part",
+             "complete_multipart_upload"],
+        )
+        parts = self.bucket.complete_multipart_upload.call_args.args[2]
+        self.assertEqual(
+            [(part.part_number, part.etag) for part in parts],
+            [(1, "etag-1"), (2, "etag-2"), (3, "etag-3")],
+        )
+
 
 class CorosActivityUploadTest(unittest.TestCase):
     def setUp(self):
