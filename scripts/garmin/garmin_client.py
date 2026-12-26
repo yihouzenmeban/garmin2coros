@@ -49,6 +49,10 @@ class GarminClient:
     def prepare_downloads(self) -> None:
         self.backend.prepare_downloads()
 
+    @property
+    def validates_downloaded_zip(self) -> bool:
+        return getattr(self.backend, "validates_downloaded_zip", False) is True
+
     def downloadFitActivity(self, activity_id: int) -> bytes:
         return self.backend.download_activity(activity_id)
 

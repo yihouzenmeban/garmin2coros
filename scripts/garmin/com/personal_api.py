@@ -28,6 +28,9 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 
 class PersonalApiBackend:
+    # download_activity checks every member's CRC before returning the original bytes.
+    validates_downloaded_zip = True
+
     def __init__(self, api_key: str, *, session_factory: Callable = requests.Session,
                  sleep: Callable = time.sleep, clock: Callable = time.monotonic):
         if not api_key.strip() or any(character.isspace() for character in api_key):

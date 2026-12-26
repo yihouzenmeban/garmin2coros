@@ -69,10 +69,40 @@ class ActivityTransferTest(unittest.TestCase):
         self.cache.remove(11)
         self.assertFalse(self.cache.path(11).exists())
 
+    def test_personal_api_checks_each_download_once_and_rechecks_cached_files(self):
+        from scripts.garmin.com.personal_api import GarminApiError, PersonalApiBackend
+        from scripts.garmin.garmin_client import GarminClient
+        from scripts.tests.test_personal_api import response
+
+        content = archive_bytes()
+        damaged = bytearray(content)
+        damaged[30 + len("activity.fit")] ^= 1
+        session = Mock()
+        session.request.side_effect = [
+            response(text="synthetic-token"), response(content=content),
+            response(content=content), response(content=bytes(damaged)),
+        ]
+        backend = PersonalApiBackend("synthetic-key", session_factory=lambda: session)
+        self.addCleanup(backend.close)
+        transfer = ActivityTransfer(GarminClient(backend=backend), self.importer, self.cache,
+                                    threading.BoundedSemaphore(1))
+        with patch.object(zipfile.ZipFile, "testzip", autospec=True, side_effect=zipfile.ZipFile.testzip) as check:
+            self.assertIsNone(transfer.run(11).error)
+            self.assertEqual(check.call_count, 1)
+            self.assertIsNone(transfer.run(11).error)
+            self.assertEqual(check.call_count, 2)
+            self.cache.path(11).write_bytes(damaged)
+            self.assertIsNone(transfer.run(11).error)
+            self.assertEqual(check.call_count, 4)
+            self.assertEqual(self.cache.path(11).read_bytes(), content)
+            self.assertIsInstance(transfer.run(22).error, GarminApiError)
+            self.assertFalse(self.cache.path(22).exists())
+            self.assertEqual(self.importer.import_activity.call_count, 3)
+
     def test_corrupt_cache_is_replaced_and_invalid_download_is_not_uploaded(self):
         self.cache.path(11).write_bytes(b"partial download")
         self.assertIsNone(self.transfer.run(11).error)
-        self.assertEqual(self.cache.path(11).read_bytes(), archive_bytes())
+        self.assertEqual(self.cache.path(11).read_bytes(), self.garmin.downloadFitActivity.return_value)
         self.garmin.downloadFitActivity.return_value = b"invalid zip"
         self.assertEqual(self.transfer.run(22).stage, "下载")
         self.assertEqual(self.importer.import_activity.call_count, 1)
@@ -94,7 +124,7 @@ class ActivityTransferTest(unittest.TestCase):
         self.cache.path(11).write_bytes(damaged)
         self.assertIsNone(self.transfer.run(11).error)
         self.garmin.downloadFitActivity.assert_called_once_with(11)
-        self.assertEqual(self.cache.path(11).read_bytes(), archive_bytes())
+        self.assertEqual(self.cache.path(11).read_bytes(), self.garmin.downloadFitActivity.return_value)
 
     def test_cache_validation_io_failure_is_reported_without_download(self):
         self.cache.path(11).write_bytes(archive_bytes())

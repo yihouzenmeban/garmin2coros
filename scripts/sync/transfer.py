@@ -33,12 +33,12 @@ class ArchiveCache:
             raise ValueError("Activity ID must be a positive integer.")
         return self.directory / f"{activity_id}.zip"
 
-    def get_or_download(self, activity_id: int, download) -> Path:
+    def get_or_download(self, activity_id: int, download, *, download_validated: bool = False) -> Path:
         path = self.path(activity_id)
         if path.exists() and _valid_archive(path):
             return path
         content = download(activity_id)
-        if not valid_archive(content):
+        if download_validated is not True and not valid_archive(content):
             raise ValueError("Invalid Garmin activity ZIP.")
         descriptor, name = tempfile.mkstemp(prefix=".download-", dir=self.directory)
         temporary = Path(name)
@@ -74,7 +74,10 @@ class ActivityTransfer:
         stage = "下载"
         try:
             with self.download_slots, self.timings.measure(stage) if self.timings else nullcontext():
-                path = self.cache.get_or_download(activity_id, self.garmin.downloadFitActivity)
+                path = self.cache.get_or_download(
+                    activity_id, self.garmin.downloadFitActivity,
+                    download_validated=getattr(self.garmin, "validates_downloaded_zip", False),
+                )
             stage = "导入 COROS"
             self.importer.import_activity(activity_id, path)
             return TransferResult(activity_id, stage)
