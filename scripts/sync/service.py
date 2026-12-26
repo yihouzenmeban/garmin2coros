@@ -54,15 +54,29 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
         if not full_scan and settings.garmin.newest_num:
             scan_mode = f"限量增量扫描（最多 {settings.garmin.newest_num} 条）"
         print(f"扫描模式：{scan_mode}", flush=True)
+        known_tail: set[int] = set()
+
+        def is_known_page(page: list[int]) -> bool:
+            known = garmin_db.known_ids(page)
+            complete = known.issuperset(page)
+            # Keep just the last mixed page and the two known pages that stop the scan.
+            if not complete:
+                known_tail.clear()
+            known_tail.update(known)
+            return complete
+
         with timings.measure(stage):
-            activity_ids = garmin_client.get_activity_ids(full_scan=full_scan, is_known_page=garmin_db.contains_all)
+            activity_ids = garmin_client.get_activity_ids(full_scan=full_scan, is_known_page=is_known_page)
         if not isinstance(activity_ids, list):
             raise ValueError("Invalid Garmin activity list.")
         print(f"获取 Garmin 运动：{len(activity_ids)} 条", flush=True)
 
         stage = "读取同步状态"
         with timings.measure(stage):
-            garmin_db.save_activities(activity_ids)
+            if known_tail:
+                garmin_db.save_activities(value for value in activity_ids if value not in known_tail)
+            else:
+                garmin_db.save_activities(activity_ids)
             del activity_ids
             if full_scan:
                 scan.mark_complete()

@@ -548,6 +548,32 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertIn("扫描模式：限量增量扫描（最多 6 条）", output)
 
+    def test_incremental_scan_inserts_only_new_ids_and_keeps_known_retries(self):
+        from scripts.garmin.garmin_client import GarminClient
+        from utils.activity_scan import ScanState
+
+        self.database.save_activities(range(1, 299))
+        self.database.mark_synced_many(range(1, 299))
+        self.database.mark_failed(42)
+        ScanState(self.database_dir / "garmin-scan.json").mark_complete()
+        backend = Mock()
+        ids = [301, 301, *range(1, 299)]
+        backend.list_activities.side_effect = [
+            [{"activityId": value} for value in ids[start:start + 100]]
+            for start in (0, 100, 200)
+        ]
+        backend.download_activity.return_value = archive_bytes()
+        self.garmin_factory.return_value = GarminClient(backend=backend)
+        code, output, errors = self.run_sync()
+        self.assertEqual(code, 0, errors)
+        self.assertIn("获取 Garmin 运动：300 条", output)
+        self.assertCountEqual([call.args[2] for call in self.coros.uploadActivity.call_args_list],
+                              ["42.zip", "301.zip"])
+        with closing(sqlite3.connect(self.database.path)) as observer:
+            self.assertEqual(observer.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='garmin_activity'"
+            ).fetchone(), (299,))
+
     def test_full_scan_releases_earlier_pages_and_discards_partial_results(self):
         from scripts.garmin.garmin_client import GarminClient
 

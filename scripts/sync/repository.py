@@ -125,9 +125,18 @@ class SyncRepository:
                 values = ",".join("(?)" for _ in batch)
                 connection.execute(f"INSERT OR IGNORE INTO garmin_activity(activity_id) VALUES {values}", batch)
 
-    def known_ids(self) -> set[int]:
+    def known_ids(self, activity_ids: Iterable[int] | None = None) -> set[int]:
         with self._connection() as connection:
-            return {row[0] for row in connection.execute("SELECT activity_id FROM garmin_activity")}
+            if activity_ids is None:
+                return {row[0] for row in connection.execute("SELECT activity_id FROM garmin_activity")}
+            known: set[int] = set()
+            for batch in _id_batches(activity_ids):
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"SELECT activity_id FROM garmin_activity WHERE activity_id IN ({placeholders})", batch
+                )
+                known.update(row[0] for row in rows)
+            return known
 
     def has_activities(self) -> bool:
         with self._connection() as connection:
