@@ -90,14 +90,15 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
         needs_auth = False
         persistence_error = None
 
-        def finish_activity(activity_id, failed_stage, error):
+        def finish_activity(activity_id, failed_stage, error, *, successes_committed):
             nonlocal stage, needs_auth, persistence_error
             if failed_stage == "下载" and error is not None and is_garmin_auth_error(error):
                 needs_auth = True
             if error is None:
                 stage = "更新同步状态"
                 try:
-                    garmin_db.mark_synced(activity_id)
+                    if not successes_committed:
+                        garmin_db.mark_synced(activity_id)
                     try:
                         cache.remove(activity_id)
                     except OSError:
@@ -121,10 +122,20 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
             if not futures:
                 return
             done, _ = wait(futures, timeout=None if block else 0, return_when=FIRST_COMPLETED)
-            for future in done:
-                activity_id = futures.pop(future)
-                result = future.result()
-                finish_activity(activity_id, result.stage, result.error)
+            if not done:
+                return
+            results = [(futures.pop(future), future.result()) for future in done]
+            successes = [activity_id for activity_id, result in results if result.error is None]
+            committed = False
+            if len(successes) > 1:
+                try:
+                    garmin_db.mark_synced_many(successes)
+                    committed = True
+                except Exception:
+                    # Retry the idempotent updates individually to isolate a failing row.
+                    pass
+            for activity_id, result in results:
+                finish_activity(activity_id, result.stage, result.error, successes_committed=committed)
 
         stage = "准备上传"
         try:

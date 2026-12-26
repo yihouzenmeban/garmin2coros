@@ -1,6 +1,6 @@
 from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import io
 import os
 from pathlib import Path
@@ -116,7 +116,17 @@ class GarminSyncCorosTest(unittest.TestCase):
             access_token="test-login-token", region_id=2,
         )
 
-    def test_one_connection_per_sync_commits_each_result_before_cache_cleanup(self):
+    def run_with_simultaneous_results(self):
+        def together(futures, *, timeout, return_when):
+            if timeout == 0:
+                return set(), set(futures)
+            return wait(futures, timeout=3)
+
+        with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "3"}), \
+             patch("sync.service.wait", side_effect=together):
+            return self.run_sync()
+
+    def test_one_connection_per_sync_commits_ready_results_before_cache_cleanup(self):
         self.garmin.get_activity_ids.return_value = [11, 22, 33]
         connect = sqlite3.connect
         connections = []
@@ -128,20 +138,37 @@ class GarminSyncCorosTest(unittest.TestCase):
             return connection
 
         def check_commit(activity_id):
-            status = observer.execute(
-                "SELECT is_sync_coros FROM garmin_activity WHERE activity_id=?", (activity_id,)
-            ).fetchone()
-            committed.append((activity_id, status))
+            count = observer.execute(
+                "SELECT COUNT(*) FROM garmin_activity WHERE is_sync_coros=1"
+            ).fetchone()[0]
+            committed.append((activity_id, count))
 
         with closing(connect(self.database.path)) as observer, \
              patch("sync.repository.sqlite3.connect", side_effect=open_database), \
              patch("sync.service.ArchiveCache.remove", side_effect=check_commit):
-            code, _, errors = self.run_sync()
+            code, _, errors = self.run_with_simultaneous_results()
         self.assertEqual(code, 0, errors)
-        self.assertCountEqual(committed, [(11, (1,)), (22, (1,)), (33, (1,))])
+        self.assertCountEqual(committed, [(11, 3), (22, 3), (33, 3)])
         self.assertEqual(len(connections), 1)
         with self.assertRaises(sqlite3.ProgrammingError):
             connections[0].execute("SELECT 1")
+
+    def test_one_rejected_update_preserves_other_ready_imports_and_retries_only_that_row(self):
+        self.garmin.get_activity_ids.return_value = [11, 22, 33]
+        with closing(sqlite3.connect(self.database.path)) as observer:
+            observer.execute("""CREATE TRIGGER reject_success BEFORE UPDATE ON garmin_activity
+                WHEN OLD.activity_id=22 AND NEW.is_sync_coros=1
+                BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            code, output, errors = self.run_with_simultaneous_results()
+            rows = observer.execute(
+                "SELECT activity_id,is_sync_coros,retry_count FROM garmin_activity ORDER BY id"
+            ).fetchall()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows, [(11, 1, 0), (22, 2, 1), (33, 1, 0)])
+        self.assertEqual(self.coros.uploadActivity.call_count, 3)
+        self.assertIn("同步结果：成功 2 条，失败 1 条", output)
+        self.assertIn("更新同步状态", errors)
+        self.assertEqual([p.name for p in (self.database_dir / "fit").iterdir()], ["22.zip"])
 
     def test_sync_closes_database_after_login_failure(self):
         self.garmin.ensure_login.side_effect = RuntimeError("synthetic failure")
@@ -352,7 +379,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         lock = threading.Lock()
         upload_threads = set()
         downloaded = completed = active = peak = 0
-        original_update = self.database.mark_synced
+        original_update = self.database.mark_synced_many
+        update_threads = set()
 
         def download(activity_id):
             nonlocal downloaded
@@ -374,20 +402,21 @@ class GarminSyncCorosTest(unittest.TestCase):
                 completed += 1
             return f"fit_zip/{object_name}"
 
-        def update(activity_id):
-            self.assertEqual(threading.get_ident(), owner)
-            original_update(activity_id)
+        def update(activity_ids):
+            update_threads.add(threading.get_ident())
+            original_update(activity_ids)
 
         self.garmin.downloadFitActivity.side_effect = download
         self.storage.multipart_upload.side_effect = upload
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "2"}), \
-             patch.object(self.database, "mark_synced", side_effect=update):
+             patch.object(self.database, "mark_synced_many", side_effect=update):
             code, output, errors = self.run_sync()
 
         self.assertEqual(code, 0, errors)
         self.assertEqual(peak, 2)
         self.assertEqual(len(upload_threads), 2)
         self.assertNotIn(owner, upload_threads)
+        self.assertEqual(update_threads, {owner})
         self.assertEqual([self.sync_status(activity_id) for activity_id in (11, 22, 33, 44)], [1, 1, 1, 1])
         self.ali_factory.assert_called_once()
 

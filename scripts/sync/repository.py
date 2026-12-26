@@ -149,8 +149,18 @@ class SyncRepository:
         return [activity_id for _, activity_id in sorted(selected)]
 
     def mark_synced(self, activity_id: int) -> None:
+        self.mark_synced_many((activity_id,))
+
+    def mark_synced_many(self, activity_ids: Iterable[int]) -> None:
         with self._connection() as connection:
-            connection.execute("UPDATE garmin_activity SET is_sync_coros=1,retry_count=0,next_retry_at=0,update_time=datetime(?,'unixepoch') WHERE activity_id=?", (self.clock(), activity_id))
+            now = self.clock()
+            connection.executemany(
+                """UPDATE garmin_activity
+                   SET is_sync_coros=1, retry_count=0, next_retry_at=0,
+                       update_time=datetime(?, 'unixepoch')
+                   WHERE activity_id=?""",
+                ((now, activity_id) for activity_id in activity_ids),
+            )
 
     def queue_size(self) -> int:
         with self._connection() as connection:
