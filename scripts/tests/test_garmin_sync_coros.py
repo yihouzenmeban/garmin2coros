@@ -491,6 +491,26 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertEqual(self.sync_status(11), 2)
         self.coros.uploadActivity.assert_not_called()
 
+    def test_prepare_failure_commits_all_retries_before_reporting_progress(self):
+        self.garmin.getAllActivities.return_value = [{"activityId": i} for i in (11, 22, 33)]
+        self.ali_factory.side_effect = StsTokenError("COROS STS request failed: HTTP 401.")
+        with closing(sqlite3.connect(self.database_dir / "garmin.db")) as connection:
+            connection.execute("""CREATE TRIGGER reject_update BEFORE UPDATE ON garmin_activity
+                WHEN OLD.activity_id=22 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            code, output, errors = self.run_sync()
+            self.assertEqual(code, 1)
+            self.assertIn("记录同步失败", errors)
+            self.assertNotIn("1/3", output)
+            self.assertEqual([self.sync_status(i) for i in (11, 22, 33)], [0, 0, 0])
+            connection.execute("DROP TRIGGER reject_update")
+        code, output, errors = self.run_sync()
+        self.assertEqual(code, 1)
+        self.assertIn("3/3 (100%) 成功 0 失败 3", output)
+        self.assertIn("HTTP 401.（3 条）", errors)
+        self.assertEqual([self.sync_status(i) for i in (11, 22, 33)], [2, 2, 2])
+        self.garmin.downloadFitActivity.assert_not_called()
+        self.coros.uploadActivity.assert_not_called()
+
     def test_oauth_consumer_failure_reports_actionable_error_without_syncing(self):
         self.garmin.getAllActivities.side_effect = garth_auth.GarthOAuthConsumerError(
             "TLS/网络连接异常",

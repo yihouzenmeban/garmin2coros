@@ -96,6 +96,29 @@ class SyncRepositoryTest(unittest.TestCase):
         self.repository.mark_synced(11)
         self.assertEqual(self.repository.queue_size(), 0)
 
+    def test_batch_failure_applies_each_records_backoff_including_cap(self):
+        self.repository.save_activities([1, 2, 3, 4])
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.executemany("UPDATE garmin_activity SET retry_count=? WHERE activity_id=?",
+                                   [(1, 2), (2, 3), (40, 4)])
+        self.repository.mark_failed_many([1, 2, 3, 4, 999])
+        with closing(sqlite3.connect(self.path)) as connection:
+            rows = connection.execute(
+                "SELECT retry_count,next_retry_at FROM garmin_activity WHERE is_sync_coros=2 ORDER BY id"
+            ).fetchall()
+        self.assertEqual(rows, [(1, 1000), (2, 1060), (3, 1120), (41, 87400)])
+
+    def test_failed_batch_rolls_back_retry_counts(self):
+        self.repository.save_activities([1, 2, 3])
+        with closing(sqlite3.connect(self.path)) as connection:
+            connection.execute("""CREATE TRIGGER reject_update BEFORE UPDATE ON garmin_activity
+                WHEN OLD.activity_id=2 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.repository.mark_failed_many([1, 2, 3])
+            self.assertEqual(connection.execute(
+                "SELECT is_sync_coros,retry_count FROM garmin_activity ORDER BY id"
+            ).fetchall(), [(0, 0)] * 3)
+
     def test_migration_deduplicates_preserves_success_and_is_idempotent(self):
         old_path = self.path.with_name("legacy.db")
         with closing(sqlite3.connect(old_path)) as connection, connection:

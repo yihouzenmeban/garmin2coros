@@ -83,3 +83,18 @@ bash -n run_sync.sh
 可运行 `scripts.tests.test_sync_repository`、`scripts.tests.test_activity_scan`、
 `scripts.tests.test_garmin_sync_coros`、`scripts.tests.test_garmin_db`、
 `scripts.tests.test_garmin_backends` 和 `scripts.tests.test_account_state` 复核。
+
+### 上传准备失败时批量记账
+
+存储客户端初始化失败时，整批活动都还没有进入上传阶段。用一次事务更新本批失败状态，
+随后逐条推进进度，并复用同一个脱敏错误摘要。单条和批量失败共用原子 UPDATE，
+按各行原有次数递增并计算退避，省去逐条读取。首次失败、认证立即重试、60 秒起翻倍和 24 小时上限均有测试。
+
+在上方 `prepare-failure` 场景使用 `--repeat 7`，1,000 条任务从 753.02 ms 降至 4.58 ms，
+约 164.4×。记账提交次数从 1,000 次降至 1 次。代价是该事务在一段连续时间内持有写锁，
+批内失败共用时间戳。如单行写入报错，整批回滚，进度停在 0，下一次可重新处理。
+正常传输的成功记账、清理缓存仍逐条执行。
+
+用 SQLite 触发器让第 2 条写入失败，旧实现已报告 1/3 且留下部分更新。
+修改后验证整体回滚、重跑、错误摘要和进度，相关 52 个测试通过。
+复测模块为 `test_sync_repository`、`test_garmin_sync_coros`、`test_sync_progress`、`test_garmin_db`。

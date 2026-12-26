@@ -115,11 +115,20 @@ class SyncRepository:
             return connection.execute("SELECT COUNT(*) FROM garmin_activity WHERE is_sync_coros IN (0,2)").fetchone()[0]
 
     def mark_failed(self, activity_id: int, *, immediate: bool = False) -> None:
+        self.mark_failed_many((activity_id,), immediate=immediate)
+
+    def mark_failed_many(self, activity_ids: Iterable[int], *, immediate: bool = False) -> None:
         with self._connection() as connection:
-            row = connection.execute("SELECT retry_count FROM garmin_activity WHERE activity_id=?", (activity_id,)).fetchone()
-            if row is None:
-                return
-            count = row[0] + 1
-            # Allow one immediate recovery (including browser reauthentication).
-            delay = 0 if count == 1 or immediate else min(86400, 60 * 2 ** min(count - 2, 11))
-            connection.execute("UPDATE garmin_activity SET is_sync_coros=2,retry_count=?,next_retry_at=?,update_time=datetime(?,'unixepoch') WHERE activity_id=?", (count, self.clock() + delay, self.clock(), activity_id))
+            now = self.clock()
+            # SQLite evaluates the delay using the previous count. Double from 60s up to one day.
+            connection.executemany(
+                """UPDATE garmin_activity
+                   SET is_sync_coros=2, retry_count=retry_count+1,
+                       next_retry_at=? + CASE
+                           WHEN retry_count=0 OR ? THEN 0
+                           ELSE MIN(86400, 60 * (1 << MIN(retry_count-1, 11)))
+                       END,
+                       update_time=datetime(?, 'unixepoch')
+                   WHERE activity_id=?""",
+                ((now, immediate, now, activity_id) for activity_id in activity_ids),
+            )

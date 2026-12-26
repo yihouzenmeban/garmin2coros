@@ -122,8 +122,12 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
                 storage_client = create_storage_client(coros_client)
                 importer = CorosImporter(coros_client, storage_client, timings)
         except Exception as error:
-            for activity_id in pending_ids:
-                finish_activity(activity_id, "准备上传", error)
+            stage = "记录同步失败"
+            garmin_db.mark_failed_many(pending_ids)
+            detail = error_detail(error)
+            for _ in pending_ids:
+                failures.add("准备上传", detail)
+                progress.advance(False)
             failures.write()
             print(f"同步结果：成功 0 条，失败 {progress.failed} 条", flush=True)
             return 1
