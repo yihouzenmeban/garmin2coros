@@ -27,12 +27,36 @@ class UploadCredentialsTest(unittest.TestCase):
         self.assertEqual(results, ["new-session"] * 4)
         self.assertEqual(loader.call_count, 2)
 
-    def test_failed_refresh_or_second_expiration_propagates_without_looping(self):
-        loader = Mock(side_effect=["old-session", "new-session"])
+    def test_failed_refresh_leaves_next_upload_free_to_recover(self):
+        loader = Mock(side_effect=["old", TimeoutError(), "fresh"])
+        manager = CredentialManager(loader)
+        with self.assertRaises(TimeoutError):
+            manager.run(Mock(side_effect=ExpiredCredentialsError()))
+        self.assertEqual(loader.call_count, 2)
+        self.assertEqual(manager.run(lambda session: session), "fresh")
+
+    def test_second_expiration_propagates_and_invalidates_rejected_session(self):
+        loader = Mock(side_effect=["old", "expired-again", "fresh"])
         manager = CredentialManager(loader)
         with self.assertRaises(ExpiredCredentialsError):
             manager.run(Mock(side_effect=ExpiredCredentialsError()))
         self.assertEqual(loader.call_count, 2)
+        self.assertEqual(manager.run(lambda session: session), "fresh")
+
+    def test_late_expiration_on_replay_preserves_newer_session(self):
+        loader = Mock(side_effect=["old", "second", "fresh"])
+        manager = CredentialManager(loader)
+
+        def upload(session):
+            if session == "second":
+                # Another upload finishes refreshing before this replay fails.
+                self.assertEqual(manager.get(rejected=session), "fresh")
+            raise ExpiredCredentialsError()
+
+        with self.assertRaises(ExpiredCredentialsError):
+            manager.run(upload)
+        self.assertEqual(manager.get(), "fresh")
+        self.assertEqual(loader.call_count, 3)
 
     def test_other_errors_do_not_fetch_credentials_again(self):
         loader = Mock(return_value="session")

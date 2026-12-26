@@ -42,7 +42,10 @@ class CredentialManager(Generic[T]):
 
     def get(self, rejected: T | None = None) -> T:
         with self._lock:
-            if self._value is None or self._value is rejected:
+            if self._value is rejected:
+                # A failed refresh must not publish the rejected session again.
+                self._value = None
+            if self._value is None:
                 self._value = self.loader()
             return self._value
 
@@ -53,5 +56,12 @@ class CredentialManager(Generic[T]):
         except Exception as error:
             if not expired_credentials(error):
                 raise
-        # The second failure propagates; this also covers a failed refresh.
-        return operation(self.get(rejected=value))
+        refreshed = self.get(rejected=value)
+        try:
+            return operation(refreshed)
+        except Exception as error:
+            if expired_credentials(error):
+                with self._lock:
+                    if self._value is refreshed:
+                        self._value = None
+            raise
