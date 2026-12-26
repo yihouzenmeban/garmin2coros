@@ -3,6 +3,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.sync.repository import SyncRepository
 
@@ -15,6 +16,54 @@ class SyncRepositoryTest(unittest.TestCase):
         self.now = 1000.0
         self.repository = SyncRepository(self.path, clock=lambda: self.now)
         self.repository.initialize()
+
+    def test_initialized_database_reopens_with_bounded_work(self):
+        self.repository.save_activities(range(1, 2001))
+        connect = sqlite3.connect
+
+        def limited_connection(path):
+            connection = connect(path)
+            # A schema check fits comfortably within this budget, a history scan does not.
+            connection.set_progress_handler(lambda: 1, 5000)
+            return connection
+
+        with patch.object(sqlite3, "connect", limited_connection):
+            repository = SyncRepository(self.path)
+            repository.initialize()
+            self.assertTrue(repository.has_activities())
+            self.assertTrue(repository.contains_all([1, 2000, 1]))
+            self.assertFalse(repository.contains_all([1, 2001, 1]))
+
+    def test_known_page_includes_pending_failed_and_synced_records(self):
+        self.assertFalse(self.repository.has_activities())
+        self.repository.save_activities([11, 22, 33])
+        self.repository.mark_failed(22)
+        self.repository.mark_synced(33)
+        self.assertTrue(self.repository.contains_all([11, 22, 33]))
+        self.assertFalse(self.repository.contains_all([11, 22, 44]))
+
+    def test_replaying_known_history_does_not_write_or_advance_sequence(self):
+        self.repository.save_activities(range(1, 1251))
+        with closing(sqlite3.connect(self.path)) as connection:
+            before = connection.execute("PRAGMA data_version").fetchone()
+            self.repository.save_activities([*range(1250, 0, -1), 1, 1])
+            self.assertEqual(connection.execute("PRAGMA data_version").fetchone(), before)
+            self.assertEqual(connection.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name='garmin_activity'"
+            ).fetchone(), (1250,))
+
+    def test_large_iterable_preserves_insertion_order_and_rolls_back_on_error(self):
+        def broken_scan():
+            yield from range(1, 1201)
+            raise ValueError("partial scan")
+
+        with self.assertRaisesRegex(ValueError, "partial scan"):
+            self.repository.save_activities(broken_scan())
+        self.assertFalse(self.repository.has_activities())
+        ids = [*range(1200, 0, -1), 1200, 1300, 1]
+        self.repository.save_activities(iter(ids))
+        self.assertEqual(self.repository.pending_ids(1500), list(dict.fromkeys(ids)))
+        self.assertTrue(self.repository.contains_all(ids))
 
     def test_new_tasks_and_failed_tasks_share_the_batch(self):
         self.repository.save_activities(range(1, 2002))

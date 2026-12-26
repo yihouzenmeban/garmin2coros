@@ -66,7 +66,7 @@ class OfflineDestination:
         pass
 
 
-def measure(paths: StatePaths, history: int, new: int, *, full=False, fail=False) -> float:
+def measure(paths: StatePaths, history: int, new: int, *, full=False, fail=False, warm=False) -> float:
     settings = WorkerSettings(
         "benchmark", GarminConfig("personal_api", "COM"), CorosConfig("", ""),
         SyncOptions(full_scan=full), paths,
@@ -89,6 +89,10 @@ def measure(paths: StatePaths, history: int, new: int, *, full=False, fail=False
                      side_effect=RuntimeError("offline") if fail else None),
         redirect_stdout(log), redirect_stderr(log),
     ):
+        if warm:
+            if new or service.main(settings=settings) != 0:
+                raise RuntimeError("Warm-up requires a successful sync without new activities.")
+            backend.pages = 0
         start = perf_counter()
         code = service.main(settings=settings)
         elapsed = perf_counter() - start
@@ -121,6 +125,8 @@ def main():
     for label, options in (
         ("incremental", dict(history=1_000, new=0)),
         ("incremental", dict(history=args.history, new=0)),
+        ("repeat-sync", dict(history=1_000, new=0, warm=True)),
+        ("repeat-sync", dict(history=args.history, new=0, warm=True)),
         ("incremental", dict(history=args.history, new=1)),
         ("full", dict(history=args.history, new=0, full=True)),
         ("import", dict(history=0, new=100)),

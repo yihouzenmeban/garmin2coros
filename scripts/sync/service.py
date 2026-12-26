@@ -46,16 +46,15 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
         with timings.measure(stage):
             garmin_client.ensure_login()
         stage = "获取 Garmin 运动"
-        known_ids = garmin_db.known_ids()
         scan = ScanState(settings.paths.state_dir / "garmin-scan.json")
         requested = settings.options.full_scan
-        full_scan = requested or (not settings.garmin.newest_num and scan.should_full_scan(known_ids))
+        full_scan = requested or (not settings.garmin.newest_num and scan.should_full_scan(garmin_db.has_activities()))
         scan_mode = "完整扫描" if full_scan else "增量扫描"
         if not full_scan and settings.garmin.newest_num:
             scan_mode = f"限量增量扫描（最多 {settings.garmin.newest_num} 条）"
         print(f"扫描模式：{scan_mode}", flush=True)
         with timings.measure(stage):
-            activities = garmin_client.getAllActivities(known_ids=known_ids, full_scan=full_scan)
+            activities = garmin_client.getAllActivities(full_scan=full_scan, is_known_page=garmin_db.contains_all)
         if not isinstance(activities, list):
             raise ValueError("Invalid Garmin activity list.")
         print(f"获取 Garmin 运动：{len(activities)} 条", flush=True)

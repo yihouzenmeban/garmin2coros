@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from .backend import ActivitySummary, GarminBackend, validate_activities
 
 
@@ -12,18 +14,27 @@ class GarminClient:
     def getActivities(self, start: int, limit: int) -> list[ActivitySummary]:
         return validate_activities(self.backend.list_activities(start, limit))
 
-    def getAllActivities(self, known_ids: set[int] | None = None, full_scan: bool = False) -> list[ActivitySummary]:
+    def getAllActivities(
+        self, known_ids: set[int] | None = None, full_scan: bool = False, *,
+        is_known_page: Callable[[list[int]], bool] | None = None,
+    ) -> list[ActivitySummary]:
         all_activities = []
         start = 0
         known_pages = 0
         maximum = 0 if full_scan else self.newestNum
+        if is_known_page is None and known_ids:
+            is_known_page = known_ids.issuperset
         while not maximum or start < maximum:
             limit = min(100, maximum - start) if maximum else 100
             activities = self.getActivities(start=start, limit=limit)
             all_activities.extend(activities)
-            known_pages = known_pages + 1 if known_ids and all(item["activityId"] in known_ids for item in activities) else 0
-            if len(activities) < limit or (not full_scan and known_pages >= 2):
+            if len(activities) < limit:
                 break
+            if not full_scan and is_known_page is not None:
+                known = is_known_page([item["activityId"] for item in activities])
+                known_pages = known_pages + 1 if known else 0
+                if known_pages >= 2:
+                    break
             start += limit
         return all_activities
 

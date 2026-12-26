@@ -14,7 +14,7 @@ class ScanState:
         self.path = Path(path)
         self.clock = clock or time.time
 
-    def should_full_scan(self, known_ids: set[int], requested: bool = False) -> bool:
+    def should_full_scan(self, known_ids: set[int] | bool, requested: bool = False) -> bool:
         if requested or not known_ids:
             return True
         try:

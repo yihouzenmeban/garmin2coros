@@ -1,5 +1,6 @@
 from contextlib import closing, contextmanager
 from enum import IntEnum
+from itertools import islice
 from pathlib import Path
 import sqlite3
 import time
@@ -10,6 +11,21 @@ class SyncStatus(IntEnum):
     PENDING = 0
     SYNCED = 1
     FAILED = 2
+
+
+def _id_batches(activity_ids: Iterable[int]) -> Iterator[tuple[int, ...]]:
+    # Stay below SQLite's older 999-parameter limit and preserve discovery order.
+    values = iter(activity_ids)
+    while batch := tuple(dict.fromkeys(islice(values, 500))):
+        yield batch
+
+
+def _batch_known(connection: sqlite3.Connection, batch: tuple[int, ...]) -> bool:
+    placeholders = ",".join("?" for _ in batch)
+    count = connection.execute(
+        f"SELECT COUNT(*) FROM garmin_activity WHERE activity_id IN ({placeholders})", batch
+    ).fetchone()[0]
+    return count == len(batch)
 
 
 class SyncRepository:
@@ -41,27 +57,43 @@ class SyncRepository:
                                      ("next_retry_at", "REAL NOT NULL DEFAULT 0")):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE garmin_activity ADD COLUMN {name} {definition}")
-            # Old versions allowed duplicate IDs. A recorded success must win.
-            duplicates = connection.execute('''SELECT activity_id, MIN(id),
-                MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
-                FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
-            for activity_id, retained_id, synced, failed in duplicates:
-                status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
-                connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
-                connection.execute("DELETE FROM garmin_activity WHERE activity_id=? AND id<>?", (activity_id, retained_id))
-            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS garmin_activity_unique_id ON garmin_activity(activity_id)")
+            unique_index = "CREATE UNIQUE INDEX IF NOT EXISTS garmin_activity_unique_id ON garmin_activity(activity_id)"
+            try:
+                connection.execute(unique_index)
+            except sqlite3.IntegrityError:
+                # Only legacy databases with duplicates need a full pass. A recorded success wins.
+                duplicates = connection.execute('''SELECT activity_id, MIN(id),
+                    MAX(is_sync_coros = 1), MAX(is_sync_coros = 2)
+                    FROM garmin_activity GROUP BY activity_id HAVING COUNT(*) > 1''').fetchall()
+                for activity_id, retained_id, synced, failed in duplicates:
+                    status = SyncStatus.SYNCED if synced else SyncStatus.FAILED if failed else SyncStatus.PENDING
+                    connection.execute("UPDATE garmin_activity SET is_sync_coros=? WHERE id=?", (status, retained_id))
+                    connection.execute("DELETE FROM garmin_activity WHERE activity_id=? AND id<>?", (activity_id, retained_id))
+                connection.execute(unique_index)
             connection.execute("DROP INDEX IF EXISTS garmin_activity_activity_id")
             connection.execute("CREATE INDEX IF NOT EXISTS garmin_activity_queue ON garmin_activity(is_sync_coros,next_retry_at,id)")
         self._initialized = True
 
     def save_activities(self, activity_ids: Iterable[int]) -> None:
         with self._connection() as connection:
-            connection.executemany("INSERT OR IGNORE INTO garmin_activity(activity_id) VALUES (?)",
-                                   ((value,) for value in activity_ids))
+            for batch in _id_batches(activity_ids):
+                # Even ignored inserts advance sqlite_sequence and require a disk commit.
+                if _batch_known(connection, batch):
+                    continue
+                values = ",".join("(?)" for _ in batch)
+                connection.execute(f"INSERT OR IGNORE INTO garmin_activity(activity_id) VALUES {values}", batch)
 
     def known_ids(self) -> set[int]:
         with self._connection() as connection:
             return {row[0] for row in connection.execute("SELECT activity_id FROM garmin_activity")}
+
+    def has_activities(self) -> bool:
+        with self._connection() as connection:
+            return connection.execute("SELECT 1 FROM garmin_activity LIMIT 1").fetchone() is not None
+
+    def contains_all(self, activity_ids: list[int]) -> bool:
+        with self._connection() as connection:
+            return all(_batch_known(connection, batch) for batch in _id_batches(activity_ids))
 
     def pending_ids(self, limit: int = 1000) -> list[int]:
         if limit < 1:

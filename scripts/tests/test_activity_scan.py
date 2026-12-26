@@ -21,6 +21,23 @@ class ActivityScanTest(unittest.TestCase):
         self.assertEqual(len(client.getAllActivities(known_ids=known)), 200)
         self.assertEqual(client.getActivities.call_count, 2)
 
+    def test_incremental_lookup_checks_whole_pages_and_resets_on_new_ids(self):
+        pages = [[{"activityId": value}] * 100 for value in (1, 2, 3, 4)]
+        client = self.garmin(pages)
+        lookup = Mock(side_effect=[True, False, True, True])
+        activities = client.getAllActivities(is_known_page=lookup)
+        self.assertEqual(len(activities), 400)
+        self.assertEqual([call.args[0] for call in lookup.call_args_list],
+                         [[value] * 100 for value in (1, 2, 3, 4)])
+
+    def test_full_scan_reads_past_known_pages_without_lookup(self):
+        pages = [[{"activityId": value}] * 100 for value in (1, 2)]
+        client = self.garmin(pages + [[{"activityId": 3}]])
+        lookup = Mock(return_value=True)
+        activities = client.getAllActivities(full_scan=True, is_known_page=lookup)
+        self.assertEqual(activities[-1], {"activityId": 3})
+        lookup.assert_not_called()
+
     def test_new_activity_resets_known_page_boundary(self):
         known = set(range(1, 401))
         pages = [[{"activityId": i + 1} for i in range(100)],
