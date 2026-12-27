@@ -17,13 +17,13 @@ class SyncRepositoryTest(unittest.TestCase):
         self.repository = SyncRepository(self.path, clock=lambda: self.now)
         self.repository.initialize()
 
-    def limit_database_work(self):
+    def limit_database_work(self, steps=5000):
         connect = sqlite3.connect
 
         def limited_connection(path):
             connection = connect(path)
             # Schema checks and a few indexed lookups fit comfortably within this budget.
-            connection.set_progress_handler(lambda: 1, 5000)
+            connection.set_progress_handler(lambda: 1, steps)
             return connection
 
         return patch.object(sqlite3, "connect", limited_connection)
@@ -44,6 +44,15 @@ class SyncRepositoryTest(unittest.TestCase):
         self.repository.mark_synced(33)
         self.assertTrue(self.repository.contains_all([11, 22, 33]))
         self.assertFalse(self.repository.contains_all([11, 22, 44]))
+
+    def test_batch_check_stops_at_the_first_missing_id(self):
+        known = list(range(1, 500))
+        self.repository.save_activities(known)
+        with self.limit_database_work(steps=2500):
+            self.assertFalse(self.repository.contains_all([500, *known]))
+        self.assertFalse(self.repository.contains_all([*known, 500]))
+        self.repository.save_activities([*known, 500])
+        self.assertTrue(self.repository.contains_all([500, *known]))
 
     def test_replaying_known_history_does_not_write_or_advance_sequence(self):
         self.repository.save_activities(range(1, 1251))

@@ -21,15 +21,19 @@ def _id_batches(activity_ids: Iterable[int]) -> Iterator[tuple[int, ...]]:
 
 
 def _batch_known(connection: sqlite3.Connection, batch: tuple[int, ...]) -> bool:
-    placeholders = ",".join("?" for _ in batch)
-    count = connection.execute(
-        f"SELECT COUNT(*) FROM garmin_activity WHERE activity_id IN ({placeholders})", batch
-    ).fetchone()[0]
-    return count == len(batch)
+    # Probe the unique index in discovery order and stop at the first missing ID.
+    values = ",".join(["(?)"] * len(batch))
+    missing = connection.execute(
+        f"""WITH batch(activity_id) AS (VALUES {values})
+            SELECT 1 FROM batch LEFT JOIN garmin_activity AS a USING (activity_id)
+            WHERE a.activity_id IS NULL LIMIT 1""",
+        batch,
+    ).fetchone()
+    return missing is None
 
 
 def _ensure_activity_index(connection: sqlite3.Connection) -> None:
-    # Counting known IDs requires one row per ID, even in databases with a reused index name.
+    # A reused index name alone does not guarantee one row per activity.
     indexes = connection.execute("PRAGMA index_list(garmin_activity)").fetchall()
     for _, name, unique, _, partial in indexes:
         if name.lower() != "garmin_activity_unique_id":
