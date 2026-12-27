@@ -319,11 +319,11 @@ class SyncAccountsTest(unittest.TestCase):
         self.assertIn("--account", result.stdout)
         self.assertIn("--migrate-legacy", result.stdout)
 
-    def test_list_reads_configuration_without_loading_the_async_scheduler(self):
+    def test_list_reads_configuration_without_scheduler_or_state_database(self):
         self.write_config(disabled=True)
         script = (
             "import sys\n"
-            "sys.modules['asyncio'] = None\n"
+            "sys.modules['asyncio'] = sys.modules['sqlite3'] = None\n"
             "from scripts.sync_accounts import main\n"
             "raise SystemExit(main())\n"
         )
@@ -361,7 +361,7 @@ class SyncAccountsTest(unittest.TestCase):
             self.assertEqual(Path(command[1]).name, script)
 
     def test_migration_cli_runs_only_the_explicit_migration_operation(self):
-        with patch.object(sync_accounts, "migrate_configuration", return_value=self.root / "backup") as migrate:
+        with patch("scripts.config_migration.migrate_configuration", return_value=self.root / "backup") as migrate:
             code, output = self.run_main(["--migrate-legacy", "account_a"])
         self.assertEqual(code, 0)
         self.assertEqual(migrate.call_args.args[2], "account_a")

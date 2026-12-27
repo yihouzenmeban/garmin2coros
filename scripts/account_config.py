@@ -145,6 +145,13 @@ def load_accounts(path: str | Path | None = None, env: Mapping[str, str] | None 
     return parse_config(data)
 
 
+def resolve_personal_api_key(account: Account, env: Mapping[str, str]) -> str:
+    key = account.env.get("GARMIN_PERSONAL_API_KEY") or env.get(account.env["GARMIN_API_KEY_ENV"], "")
+    if not key.strip() or any(character.isspace() for character in key):
+        raise ValueError(f"{account.id}: Personal API Key 未配置或包含空白字符。")
+    return key
+
+
 def worker_environment(
     account: Account, env: Mapping[str, str] | None = None,
     state_root: str | Path = DEFAULT_STATE_ROOT,
@@ -162,10 +169,7 @@ def worker_environment(
     values.update(proxies)
     values.update(account.env)
     if account.env.get("GARMIN_BACKEND") == "personal_api":
-        key = account.env.get("GARMIN_PERSONAL_API_KEY") or source.get(account.env["GARMIN_API_KEY_ENV"], "")
-        if not key.strip() or any(character.isspace() for character in key):
-            raise ValueError(f"{account.id}: Personal API Key 未配置或包含空白字符。")
-        values["GARMIN_PERSONAL_API_KEY"] = key
+        values["GARMIN_PERSONAL_API_KEY"] = resolve_personal_api_key(account, source)
     values.update(SYNC_ACCOUNT_WORKER="1")
     values.update(SYNC_ACCOUNT_ID=account.id, SYNC_STATE_ROOT=str(Path(state_root).resolve()))
     return values

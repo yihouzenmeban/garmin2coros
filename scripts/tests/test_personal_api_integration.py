@@ -220,9 +220,11 @@ client.close_downloads()
             with patch.dict(os.environ, {"PATH": os.defpath}, clear=True), \
                  patch.object(sync_accounts, "DEFAULT_STATE_ROOT", root / "states"), \
                  patch.object(sync_accounts, "prepare_runtime"), \
+                 patch.object(sync_accounts, "worker_environment", wraps=account_config.worker_environment) as build_env, \
                  patch.object(sync_accounts, "worker_command", return_value=worker), \
                  redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(sync_accounts.main(["--config", str(path), "--check-auth"]), 0)
+            self.assertEqual(build_env.call_count, 1)
             self.assertIn("[REDACTED]", output.getvalue())
             self.assertNotIn("synthetic-key", output.getvalue())
             state = root / "states" / "account_a"

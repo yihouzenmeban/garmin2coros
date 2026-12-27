@@ -15,19 +15,15 @@ from urllib.parse import quote, quote_plus, urlsplit
 try:
     from .account_config import (
         DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
-        load_accounts, worker_environment,
+        load_accounts, resolve_personal_api_key, worker_environment,
     )
-    from .account_state import lock_state
-    from .config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
     from .runtime_setup import prepare_runtime
     from .utils.sync_progress import PROGRESS_PREFIX
 except ImportError:
     from account_config import (
         DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
-        load_accounts, worker_environment,
+        load_accounts, resolve_personal_api_key, worker_environment,
     )
-    from account_state import lock_state
-    from config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
     from runtime_setup import prepare_runtime
     from utils.sync_progress import PROGRESS_PREFIX
 
@@ -175,6 +171,11 @@ async def run_accounts(
 ) -> int:
     import asyncio
 
+    if __package__:
+        from .account_state import lock_state
+    else:
+        from account_state import lock_state
+
     semaphore = asyncio.Semaphore(jobs)
     interactive = min(jobs, len(accounts)) == 1
 
@@ -243,6 +244,11 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.legacy_config and not arguments.migrate_legacy:
             raise ValueError("--legacy-config 必须配合 --migrate-legacy。")
         if arguments.migrate_legacy:
+            if __package__:
+                from .config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
+            else:
+                from config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
+
             backup = migrate_configuration(
                 arguments.legacy_config or DEFAULT_LEGACY_FILE,
                 config_path(os.environ, arguments.config), arguments.migrate_legacy,
@@ -269,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             if account.env.get("GARMIN_BACKEND") == "personal_api":
                 if arguments.browser_only or arguments.refresh_token:
                     raise ValueError(f"{account.id}: personal_api 不支持浏览器或密码刷新；请使用 --check-auth。")
-                worker_environment(account)
+                resolve_personal_api_key(account, os.environ)
         mode = "--headless-only" if arguments.headless_only else "--browser-only" if arguments.browser_only else "default"
         if arguments.check_auth:
             mode = "--check-auth"
