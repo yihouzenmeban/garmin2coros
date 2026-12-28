@@ -1,11 +1,7 @@
 """Shared standard-library helpers; third-party HTTP libraries are imported lazily."""
 from collections.abc import Mapping
-import io
 import os
 from pathlib import Path
-import tempfile
-import zipfile
-import zlib
 
 
 def get_proxy_url(env: Mapping[str, str] | None = None) -> str | None:
@@ -41,15 +37,15 @@ def build_http_client():
 
 
 def atomic_write(
-    path: Path, data: bytes | str, *, prefix: str = ".tmp-", fsync: bool = False,
+    path: Path, data: bytes | bytearray | memoryview | str, *, prefix: str = ".tmp-", fsync: bool = False,
 ) -> None:
+    import tempfile
+
     descriptor, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
     temporary = Path(name)
-    mode = "wb" if isinstance(data, bytes) else "w"
-    kwargs = {} if isinstance(data, bytes) else {"encoding": "utf-8"}
     try:
-        with os.fdopen(descriptor, mode, **kwargs) as output:
-            output.write(data)
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data.encode("utf-8") if isinstance(data, str) else data)
             if fsync:
                 output.flush()
                 os.fsync(output.fileno())
@@ -65,6 +61,10 @@ def write_private_file(path: Path, content: str) -> None:
 
 
 def valid_zip_archive(source: bytes | bytearray | memoryview | Path) -> bool:
+    import io
+    import zipfile
+    import zlib
+
     target: io.BytesIO | Path = (
         io.BytesIO(source) if isinstance(source, (bytes, bytearray, memoryview)) else source
     )

@@ -58,6 +58,16 @@ class ActivityTransferTest(unittest.TestCase):
         self.garmin.downloadFitActivity.assert_not_called()
         self.assertLess(peak, 4 * 1024 * 1024)
 
+    def test_valid_download_buffers_are_cached_and_reused_byte_for_byte(self):
+        data = archive_bytes()
+        for activity_id, buffer_type in enumerate((bytes, bytearray, memoryview), 1):
+            with self.subTest(buffer_type=buffer_type):
+                download = Mock(return_value=buffer_type(data))
+                path = self.cache.get_or_download(activity_id, download)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(self.cache.get_or_download(activity_id, download), path)
+                download.assert_called_once_with(activity_id)
+
     def test_failed_import_keeps_valid_cache_and_retry_reuses_it(self):
         self.importer.import_activity.side_effect = RuntimeError("synthetic failure")
         self.assertIsNotNone(self.transfer.run(11).error)
@@ -128,7 +138,7 @@ class ActivityTransferTest(unittest.TestCase):
     def test_cache_validation_io_failure_is_reported_without_download(self):
         self.cache.path(11).write_bytes(archive_bytes())
         error = PermissionError("synthetic read failure")
-        with patch("scripts.utils.common.zipfile.ZipFile", side_effect=error):
+        with patch.object(zipfile, "ZipFile", side_effect=error):
             result = self.transfer.run(11)
         self.assertEqual(result.stage, "下载")
         self.assertIs(result.error, error)
