@@ -12,12 +12,12 @@ import time
 from typing import TextIO
 from urllib.parse import quote, quote_plus, urlsplit
 
-from .account_config import (
+from scripts.account_config import (
     DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
     load_accounts, resolve_personal_api_key, worker_environment,
 )
-from .runtime_setup import prepare_runtime
-from .utils.sync_progress import PROGRESS_PREFIX
+from scripts.runtime_setup import prepare_runtime
+from scripts.utils.sync_progress import PROGRESS_PREFIX
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -165,7 +165,7 @@ async def run_accounts(
     accounts: list[Account], mode: str, refresh_token: str | None, jobs: int,
 ) -> int:
     import asyncio
-    from .account_state import lock_state
+    from scripts.account_state import lock_state
 
     semaphore = asyncio.Semaphore(jobs)
     interactive = min(jobs, len(accounts)) == 1

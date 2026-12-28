@@ -11,7 +11,8 @@ run_sync.sh → sync_accounts.py → worker.py → sync/service.py
                                                               └─ coros/coros_client.py
 ```
 
-`run_sync.sh` 选择解释器、导出 `PYTHONPATH` 并通过 `-m scripts.sync_accounts` 或 `-m scripts.worker` 启动。
+`run_sync.sh` 将项目根目录放在 `PYTHONPATH` 首位，用绝对路径启动调度器或 worker。
+相对配置路径按调用方工作目录解析。调度器在项目根目录用 `-m scripts.worker` 启动账号子进程。
 调度器读取多账号 JSON、校验所选账号、准备依赖，持有账号状态锁并启动独立 worker；凭据通过该组的子进程环境传递，日志统一脱敏。
 
 `config.py` 在进程边界提供运行时环境变量工具和 `WorkerSettings`，包含 Garmin、COROS、同步选项和 `StatePaths`。

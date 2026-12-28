@@ -181,7 +181,8 @@ client.close_downloads()
             result = subprocess.run(["bash", "run_sync.sh"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 3)
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            self.assertIn("-m scripts.worker", trace.read_text())
+            script = account_config.runtime_config.PROJECT_ROOT / "scripts" / "worker.py"
+            self.assertEqual(Path(trace.read_text().strip()), script)
 
     def test_auth_check_reads_one_activity_and_closes_client_without_sync(self):
         from scripts import worker

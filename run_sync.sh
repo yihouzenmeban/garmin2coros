@@ -20,6 +20,6 @@ if [[ -z "$PYTHON_BIN" ]]; then
 fi
 export PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 if [[ "${SYNC_ACCOUNT_WORKER:-}" == "1" ]]; then
-  exec "$PYTHON_BIN" -m scripts.worker "$@"
+  exec "$PYTHON_BIN" "$ROOT_DIR/scripts/worker.py" "$@"
 fi
-exec "$PYTHON_BIN" -m scripts.sync_accounts "$@"
+exec "$PYTHON_BIN" "$ROOT_DIR/scripts/sync_accounts.py" "$@"

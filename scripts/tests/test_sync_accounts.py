@@ -365,6 +365,7 @@ with patch('scripts.garmin.cn.garth_backend.garth', garth):
         script = (
             "import sys\n"
             "sys.modules['asyncio'] = sys.modules['sqlite3'] = None\n"
+            "sys.modules['zipfile'] = sys.modules['tempfile'] = None\n"
             "from scripts.sync_accounts import main\n"
             "raise SystemExit(main())\n"
         )
@@ -416,7 +417,8 @@ with patch('scripts.garmin.cn.garth_backend.garth', garth):
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             call = json.loads(trace.read_text())
-            self.assertEqual(call, {"args": ["-m", "scripts.worker", *mode], "id": "account_a"})
+            script = account_config.runtime_config.PROJECT_ROOT / "scripts" / "worker.py"
+            self.assertEqual(call, {"args": [str(script), *mode], "id": "account_a"})
 
     def test_redaction_covers_encoded_passwords_and_unknown_session_tokens(self):
         env = {"GARMIN_PASSWORD": "fake password+#", "HTTPS_PROXY": "http://user:proxy-pass@proxy.invalid"}

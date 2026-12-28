@@ -11,6 +11,28 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ShellLauncherTest(unittest.TestCase):
+    def test_external_scripts_package_cannot_shadow_launcher_or_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            (cwd / "scripts").mkdir()
+            (cwd / "scripts" / "__init__.py").touch()
+            config = cwd / "local group.json"
+            config.write_text(json.dumps({"accounts": [
+                {"id": "external", "enabled": False, "garmin": {}, "coros": {}},
+            ]}))
+            for worker, args, marker in (
+                ("0", ["--config", config.name, "--list"], "external: 停用"),
+                ("1", ["--help"], "--headless-only"),
+            ):
+                with self.subTest(worker=worker):
+                    result = subprocess.run(
+                        ["/bin/bash", str(PROJECT_ROOT / "run_sync.sh"), *args], cwd=cwd,
+                        env={"PYTHON_BIN": sys.executable, "SYNC_ACCOUNT_WORKER": worker},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(marker, result.stdout)
+
     def test_launcher_preserves_paths_and_arguments_with_minimal_path(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -39,7 +61,7 @@ class ShellLauncherTest(unittest.TestCase):
                     self.assertEqual(
                         result.stdout.split(b"\0")[:-1],
                         [os.fsencode(value) for value in (
-                            cwd, project, "-m", "scripts.sync_accounts", *arguments,
+                            cwd, project, project / "scripts" / "sync_accounts.py", *arguments,
                         )],
                     )
 
