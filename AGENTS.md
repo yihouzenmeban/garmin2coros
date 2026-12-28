@@ -17,6 +17,7 @@
 
 安装与基本运行见 [README](README.md)，完整配置见 [配置指南](docs/configuration.md)，
 模块职责与调用关系见 [架构说明](docs/architecture.md)。
+离线压测入口是 `scripts/benchmark_sync.py`，运行命令和对照数据见 [性能复测](docs/performance.md)。
 
 ## 开发与验证
 
