@@ -1,26 +1,13 @@
 from contextlib import nullcontext
 from dataclasses import dataclass
-import io
-import os
 from pathlib import Path
-import tempfile
 import threading
-import zipfile
-import zlib
 
-from coros.importer import ImportStageError
-
-
-def valid_archive(content: bytes) -> bool:
-    return _valid_archive(io.BytesIO(content))
+from scripts.coros.importer import ImportStageError
+from scripts.utils.common import atomic_write, valid_zip_archive
 
 
-def _valid_archive(source: io.BytesIO | Path) -> bool:
-    try:
-        with zipfile.ZipFile(source) as archive:
-            return bool(archive.namelist()) and archive.testzip() is None
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ValueError, zlib.error):
-        return False
+valid_archive = valid_zip_archive
 
 
 class ArchiveCache:
@@ -35,19 +22,12 @@ class ArchiveCache:
 
     def get_or_download(self, activity_id: int, download, *, download_validated: bool = False) -> Path:
         path = self.path(activity_id)
-        if path.exists() and _valid_archive(path):
+        if path.exists() and valid_archive(path):
             return path
         content = download(activity_id)
         if download_validated is not True and not valid_archive(content):
             raise ValueError("Invalid Garmin activity ZIP.")
-        descriptor, name = tempfile.mkstemp(prefix=".download-", dir=self.directory)
-        temporary = Path(name)
-        try:
-            with os.fdopen(descriptor, "wb") as output:
-                output.write(content)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_write(path, content, prefix=".download-")
         return path
 
     def remove(self, activity_id: int) -> None:
@@ -62,8 +42,10 @@ class TransferResult:
 
 
 class ActivityTransfer:
-    def __init__(self, garmin, importer, cache: ArchiveCache,
-                 download_slots: threading.BoundedSemaphore, timings=None):
+    def __init__(
+        self, garmin, importer, cache: ArchiveCache,
+        download_slots: threading.BoundedSemaphore, timings=None,
+    ):
         self.garmin = garmin
         self.importer = importer
         self.cache = cache

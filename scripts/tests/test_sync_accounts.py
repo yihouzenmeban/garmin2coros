@@ -31,8 +31,9 @@ class SyncAccountsTest(unittest.TestCase):
         self.worker = self.root / "worker.py"
         self.worker.write_text(
             "import json, os, pathlib, sys\n"
-            "from scripts import config\n"
-            "state = pathlib.Path(config.DB_DIR)\n"
+            "from scripts.config import load_worker_settings\n"
+            "paths = load_worker_settings().paths\n"
+            "state = paths.state_dir\n"
             "state.mkdir(parents=True, exist_ok=True)\n"
             "(state / 'worker.json').write_text(json.dumps({\n"
             " 'pid': os.getpid(), 'args': sys.argv[1:],\n"
@@ -40,7 +41,7 @@ class SyncAccountsTest(unittest.TestCase):
             " 'headless': os.environ.get('GARMIN_BROWSER_HEADLESS'),\n"
             " 'progress_tty': os.environ.get('SYNC_PROGRESS_TTY'),\n"
             " 'full_scan': os.environ.get('SYNC_FULL_SCAN'),\n"
-            " 'token': config.GARTH_TOKEN_FILE, 'fit': config.GARMIN_FIT_DIR,\n"
+            " 'token': str(paths.token_file), 'fit': str(paths.fit_dir),\n"
             " 'legacy_file': os.environ.get('GARMIN_ENV_FILE'),\n"
             " 'inline_config': os.environ.get('SYNC_ACCOUNTS_JSON')}))\n"
             "print(os.environ['GARMIN_EMAIL'], os.environ['GARMIN_PASSWORD'])\n"
@@ -292,9 +293,8 @@ class SyncAccountsTest(unittest.TestCase):
     def test_worker_command_preserves_existing_modes_and_never_puts_secrets_in_args(self):
         for mode in ("default", "--headless-only", "--browser-only"):
             command = sync_accounts.worker_command(mode)
-            self.assertEqual(command[0], sys.executable)
-            self.assertEqual(Path(command[1]).name, "worker.py")
-            self.assertEqual(command[2:], [] if mode == "default" else [mode])
+            self.assertEqual(command[:3], [sys.executable, "-m", "scripts.worker"])
+            self.assertEqual(command[3:], [] if mode == "default" else [mode])
 
     def test_empty_inline_json_and_missing_explicit_config_fail_closed(self):
         with patch.dict(os.environ, {"SYNC_ACCOUNTS_JSON": ""}):
@@ -317,7 +317,7 @@ class SyncAccountsTest(unittest.TestCase):
                                 env={"PYTHON_BIN": sys.executable}, timeout=10)
         self.assertEqual(result.returncode, 0)
         self.assertIn("--account", result.stdout)
-        self.assertIn("--migrate-legacy", result.stdout)
+        self.assertNotIn("--migrate-legacy", result.stdout)
 
     def test_list_reads_configuration_without_scheduler_or_state_database(self):
         self.write_config(disabled=True)
@@ -354,26 +354,9 @@ class SyncAccountsTest(unittest.TestCase):
         self.assertFalse((self.state_root / "account_a").exists())
         result = json.loads((self.state_root / "account_b" / "worker.json").read_text())
         self.assertEqual(result["headless"], "1")
-        for operation, script in (("password", "generate_garth_token.py"),
-                                  ("browser", "generate_garth_token_browser.py")):
+        for operation in ("password", "browser"):
             command = sync_accounts.worker_command("default", operation)
-            self.assertEqual(command[0], sys.executable)
-            self.assertEqual(Path(command[1]).name, script)
-
-    def test_migration_cli_runs_only_the_explicit_migration_operation(self):
-        with patch("scripts.config_migration.migrate_configuration", return_value=self.root / "backup") as migrate:
-            code, output = self.run_main(["--migrate-legacy", "account_a"])
-        self.assertEqual(code, 0)
-        self.assertEqual(migrate.call_args.args[2], "account_a")
-        self.assertFalse(self.state_root.exists())
-
-    def test_direct_sync_and_token_help_delegate_without_dependencies_or_credentials(self):
-        for script in ("garmin/garmin_sync_coros.py",
-                       "garmin/generate_garth_token.py", "garmin/generate_garth_token_browser.py"):
-            result = subprocess.run([sys.executable, str(account_config.runtime_config.PROJECT_ROOT / "scripts" / script), "--help"],
-                                    env={"PATH": os.defpath}, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0)
-            self.assertIn("--account", result.stdout)
+            self.assertEqual(command, [sys.executable, "-m", "scripts.worker", "--refresh-token", operation])
 
     def test_worker_shell_forwards_account_and_mode_to_python_worker(self):
         fake_python = self.root / "python"
@@ -381,7 +364,7 @@ class SyncAccountsTest(unittest.TestCase):
         fake_python.write_text(
             f"#!{sys.executable}\n"
             "import json, os, pathlib, sys\n"
-            f"pathlib.Path({str(trace)!r}).write_text(json.dumps({{'script': pathlib.Path(sys.argv[1]).name, 'args': sys.argv[2:], 'id': os.environ['SYNC_ACCOUNT_ID']}}))\n")
+            f"pathlib.Path({str(trace)!r}).write_text(json.dumps({{'args': sys.argv[1:], 'id': os.environ['SYNC_ACCOUNT_ID']}}))\n")
         fake_python.chmod(0o700)
         profile = account_config.parse_config({"accounts": [account_data()]})[0]
         for mode in ([], ["--headless-only"], ["--browser-only"]):
@@ -392,7 +375,7 @@ class SyncAccountsTest(unittest.TestCase):
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             call = json.loads(trace.read_text())
-            self.assertEqual(call, {"script": "worker.py", "args": mode, "id": "account_a"})
+            self.assertEqual(call, {"args": ["-m", "scripts.worker", *mode], "id": "account_a"})
 
     def test_redaction_covers_encoded_passwords_and_unknown_session_tokens(self):
         env = {"GARMIN_PASSWORD": "fake password+#", "HTTPS_PROXY": "http://user:proxy-pass@proxy.invalid"}

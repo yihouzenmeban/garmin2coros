@@ -9,27 +9,6 @@
 首次安装和初始化见 [README](../README.md)。初始化不覆盖已有文件；
 填写账号后，只启用需要运行的组。不要通过命令行传入密码或提交本地 JSON。
 
-## 已有账号迁移
-
-先停止使用旧 `db/` 的其他进程，再执行一次：
-
-```bash
-./run_sync.sh --migrate-legacy account_a
-```
-
-迁移读取原 `.env.garmin.local`，将账号、区域、token 盐、代理及浏览器参数写入 JSON，
-并将旧数据库与加密 token 复制到指定组。原数据库不修改，不触发登录或上传。
-旧凭据文件退出仓库，私有归档到仓库父目录下的 `.garmin-sync-coros-config-backup-*`。
-备份目录权限为 `0700`、凭据文件权限为 `0600`，仅用于回滚，不参与运行。
-
-已有 JSON 时，目标组必须存在且身份匹配；目标状态目录有数据时拒绝覆盖。
-复制 token 时必须沿用旧盐且能够解密。失败时保留旧配置，不留下部分新配置。
-没有旧数据库时只迁移账号配置，并创建身份绑定。
-
-迁移前确认旧进度确实属于原配置的这对账号。不要先修改旧邮箱以绕过身份检查。
-可用 `--legacy-config PATH` 显式指定待迁移旧文件；旧格式解析器只服务迁移命令。
-不迁移而直接使用空进度，可能重新处理全部历史运动。
-
 ## JSON 字段
 
 - `accounts`：至少一个账号组，可复制模板添加更多组。
@@ -133,7 +112,7 @@ Key 自身到期或撤销后需要在 Connect 中重新创建；不会回退到�
 网络、OSS 或 COROS 错误直接返回失败并保留进度，不触发 Garmin 浏览器恢复。
 Personal API 不执行浏览器回退。所选账号中包含 Personal API 时，`--browser-only` 或
 `--refresh-token` 会在启动前报错；请用 `--account` 单独选择 Garth 账号。
-`--check-auth` 不能与 `--browser-only`、刷新 token、初始化、迁移或 `--list` 同时使用。
+`--check-auth` 不能与 `--browser-only`、刷新 token、初始化或 `--list` 同时使用。
 仅刷新登录状态的示例：
 
 ```bash
@@ -141,7 +120,7 @@ Personal API 不执行浏览器回退。所选账号中包含 Personal API 时�
 ./run_sync.sh --account account_a --refresh-token password
 ```
 
-`--refresh-token` 可组合 `--headless-only`，不能与 `--list`、初始化或迁移操作同时使用。
+`--refresh-token` 可组合 `--headless-only`，不能与 `--list` 或初始化操作同时使用。
 配置文件也可通过 `SYNC_ACCOUNTS_FILE` 指定；读取优先级为显式 `--config` >
 `SYNC_ACCOUNTS_JSON` > 配置文件。
 

@@ -7,9 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from scripts.garmin import garmin_sync_coros
-from oss import coros_sts_client
-from oss.sts_token_error import StsTokenError
+from scripts.oss import storage
+from scripts.oss.storage import StsTokenError
 
 
 class CorosStsCredentialsTest(unittest.TestCase):
@@ -43,7 +42,7 @@ class CorosStsCredentialsTest(unittest.TestCase):
             "region_id": 2,
         }
         arguments.update(overrides)
-        return coros_sts_client.fetch_sts_credentials(self.http, **arguments)
+        return storage.fetch_sts_credentials(self.http, **arguments)
 
     def test_fetches_credentials_using_the_training_hub_session(self):
         self.assertEqual(self.fetch(), self.credentials)

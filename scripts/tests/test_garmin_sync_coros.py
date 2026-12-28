@@ -4,23 +4,22 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import io
 import os
 from pathlib import Path
-import runpy
 import sqlite3
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 import weakref
-from scripts import account_config
 
-from scripts.garmin import garmin_sync_coros
-from coros.coros_client import CorosActivityUploadError, CorosLoginError
-from garmin import garmin_db
-from garmin import garth_auth
-import config
+from scripts import account_config
+from scripts.config import StatePaths, load_worker_settings
+from scripts.coros.coros_client import CorosActivityUploadError, CorosLoginError
+from scripts.garmin.client import GarminClient as RealGarminClient
+from scripts.garmin.cn import garth_auth
+from scripts.oss.storage import StsTokenError
+from scripts.sync import service
+from scripts.sync.repository import SyncRepository
 from scripts.tests.test_transfer import archive_bytes
-from worker_config import load_worker_settings, StatePaths
-from oss.sts_token_error import StsTokenError
 
 
 class GarminSyncCorosTest(unittest.TestCase):
@@ -28,11 +27,6 @@ class GarminSyncCorosTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.database_dir = Path(directory.name)
-        for module in (config, garmin_db):
-            self.start_patch(patch.object(module, "DB_DIR", str(self.database_dir)))
-        self.start_patch(
-            patch.object(config, "GARMIN_FIT_DIR", str(self.database_dir / "fit"))
-        )
         self.start_patch(patch.dict(os.environ, {
             "SYNC_ACCOUNT_WORKER": "1", "SYNC_ACCOUNT_ID": "account_a",
             "GARMIN_EMAIL": "test@example.invalid",
@@ -42,8 +36,8 @@ class GarminSyncCorosTest(unittest.TestCase):
             "COROS_EMAIL": "test@example.invalid",
             "COROS_PASSWORD": "test-password",
         }))
-        self.database = garmin_sync_coros.GarminDB("garmin.db")
-        self.database.initDB()
+        self.database = SyncRepository(self.database_dir / "garmin.db")
+        self.database.initialize()
         self.garmin = Mock()
         self.garmin.get_activity_ids.return_value = [11]
         self.garmin.downloadFitActivity.return_value = archive_bytes()
@@ -56,19 +50,19 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.storage.bucket = "sts-selected-bucket"
         self.storage.multipart_upload.return_value = "fit_zip/test-user/test.zip"
         self.garmin_factory = self.start_patch(
-            patch("garmin.garmin_client.GarminClient", return_value=self.garmin)
+            patch("scripts.garmin.client.GarminClient", return_value=self.garmin)
         )
         self.start_patch(
-            patch("sync.service.SyncRepository", return_value=self.database)
+            patch("scripts.sync.service.SyncRepository", return_value=self.database)
         )
         self.coros_factory = self.start_patch(
-            patch("sync.service.CorosClient", return_value=self.coros)
+            patch("scripts.sync.service.CorosClient", return_value=self.coros)
         )
         self.ali_factory = self.start_patch(
-            patch("oss.ali_oss_client.AliOssClient", return_value=self.storage)
+            patch("scripts.oss.storage.AliOssClient", return_value=self.storage)
         )
         self.aws_factory = self.start_patch(
-            patch("oss.aws_oss_client.AwsOssClient", return_value=self.storage)
+            patch("scripts.oss.storage.AwsOssClient", return_value=self.storage)
         )
 
     def start_patch(self, patcher):
@@ -79,13 +73,9 @@ class GarminSyncCorosTest(unittest.TestCase):
     def run_sync(self):
         output = io.StringIO()
         errors = io.StringIO()
-        exit_code = 0
         settings = replace(load_worker_settings(), paths=StatePaths(self.database_dir, self.database_dir / "fit"))
-        with patch("sync.service.load_worker_settings", return_value=settings), redirect_stdout(output), redirect_stderr(errors):
-            try:
-                runpy.run_path(garmin_sync_coros.__file__, run_name="__main__")
-            except SystemExit as exception:
-                exit_code = exception.code or 0
+        with redirect_stdout(output), redirect_stderr(errors):
+            exit_code = service.main(settings=settings)
         return exit_code, output.getvalue(), errors.getvalue()
 
     def sync_status(self, activity_id):
@@ -123,7 +113,7 @@ class GarminSyncCorosTest(unittest.TestCase):
             return wait(futures, timeout=3)
 
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "3"}), \
-             patch("sync.service.wait", side_effect=together):
+             patch("scripts.sync.service.wait", side_effect=together):
             return self.run_sync()
 
     def test_one_connection_per_sync_commits_ready_results_before_cache_cleanup(self):
@@ -144,8 +134,8 @@ class GarminSyncCorosTest(unittest.TestCase):
             committed.append((activity_id, count))
 
         with closing(connect(self.database.path)) as observer, \
-             patch("sync.repository.sqlite3.connect", side_effect=open_database), \
-             patch("sync.service.ArchiveCache.remove", side_effect=check_commit):
+             patch("scripts.sync.repository.sqlite3.connect", side_effect=open_database), \
+             patch("scripts.sync.service.ArchiveCache.remove", side_effect=check_commit):
             code, _, errors = self.run_with_simultaneous_results()
         self.assertEqual(code, 0, errors)
         self.assertCountEqual(committed, [(11, 3), (22, 3), (33, 3)])
@@ -173,7 +163,7 @@ class GarminSyncCorosTest(unittest.TestCase):
     def test_sync_closes_database_after_login_failure(self):
         self.garmin.ensure_login.side_effect = RuntimeError("synthetic failure")
         with closing(sqlite3.connect(self.database.path)) as connection, \
-             patch("sync.repository.sqlite3.connect", return_value=connection):
+             patch("scripts.sync.repository.sqlite3.connect", return_value=connection):
             code, _, _ = self.run_sync()
             self.assertEqual(code, 1)
             with self.assertRaises(sqlite3.ProgrammingError):
@@ -190,7 +180,7 @@ class GarminSyncCorosTest(unittest.TestCase):
 
     def test_personal_backend_downloads_archive_through_existing_sync_pipeline(self):
         import zipfile
-        from scripts.garmin.garmin_client import GarminClient
+        from scripts.garmin.client import GarminClient
         from scripts.garmin.com.personal_api import PersonalApiBackend
         from scripts.tests.test_personal_api import response
 
@@ -203,10 +193,10 @@ class GarminSyncCorosTest(unittest.TestCase):
                                        response(content=buffer.getvalue())]
         session_factory = Mock(return_value=session)
         backend = PersonalApiBackend("synthetic-key", session_factory=session_factory)
-        self.garmin_factory.side_effect = GarminClient
+        self.garmin_factory.side_effect = RealGarminClient
         with patch.dict(os.environ, {"GARMIN_BACKEND": "personal_api",
                                      "GARMIN_PERSONAL_API_KEY": "synthetic-key"}), \
-             patch("garmin.com.personal_api.PersonalApiBackend", return_value=backend):
+             patch("scripts.garmin.com.personal_api.PersonalApiBackend", return_value=backend):
             code, output, errors = self.run_sync()
         self.assertEqual(code, 0, errors)
         self.assertEqual(self.sync_status(11), 1)
@@ -221,7 +211,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         from requests import Request
         from requests.exceptions import SSLError
 
-        self.database.saveActivity(11)
+        self.database.save_activities([11])
         self.garmin.ensure_login.side_effect = SSLError(
             "[SSL: UNEXPECTED_EOF_WHILE_READING] synthetic-private-value",
             request=Request("GET", "https://connectapi.garmin.com/private?token=synthetic-token").prepare(),
@@ -256,8 +246,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         )
 
     def test_failed_records_are_retried_even_when_garmin_returns_no_new_records(self):
-        self.database.saveActivity(11)
-        self.database.updateExceptionSyncStatus(11)
+        self.database.save_activities([11])
+        self.database.mark_failed(11)
         self.garmin.get_activity_ids.return_value = []
 
         exit_code, output, errors = self.run_sync()
@@ -273,7 +263,7 @@ class GarminSyncCorosTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 1)
         self.assertEqual(self.sync_status(11), 2)
-        self.assertEqual(self.database.getUnSyncActivity(), [11])
+        self.assertEqual(self.database.pending_ids(), [11])
         self.assertIn("同步结果：成功 0 条，失败 1 条", output)
 
     def test_import_exception_returns_failure_and_can_succeed_on_the_next_run(self):
@@ -349,7 +339,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertNotIn("private", output + errors)
 
     def test_only_garmin_authentication_failures_request_browser_recovery(self):
-        from utils.sync_errors import GarminAuthenticationError
+        from scripts.utils.sync_errors import GarminAuthenticationError
 
         self.garmin.get_activity_ids.side_effect = GarminAuthenticationError("Garmin 认证失效")
         self.assertEqual(self.run_sync()[0], 3)
@@ -530,7 +520,7 @@ class GarminSyncCorosTest(unittest.TestCase):
     def test_default_upload_pool_has_four_workers(self):
         self.garmin.get_activity_ids.return_value = [11, 22]
         with patch.dict(os.environ, {"SYNC_UPLOAD_WORKERS": "4"}), \
-             patch("sync.service.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
+             patch("scripts.sync.service.ThreadPoolExecutor", wraps=ThreadPoolExecutor) as pool:
             self.assertEqual(self.run_sync()[0], 0)
         pool.assert_called_once_with(max_workers=4)
 
@@ -563,7 +553,7 @@ class GarminSyncCorosTest(unittest.TestCase):
 
     def test_empty_batch_reports_complete_progress_without_starting_upload_pool(self):
         self.garmin.get_activity_ids.return_value = []
-        with patch("sync.service.ThreadPoolExecutor") as pool:
+        with patch("scripts.sync.service.ThreadPoolExecutor") as pool:
             code, output, errors = self.run_sync()
         self.assertEqual(code, 0)
         self.assertIn("0/0 (100%)", output)
@@ -580,12 +570,12 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.garmin.downloadFitActivity.assert_called_once_with(11)
         self.storage.multipart_upload.assert_called_once()
         self.coros.uploadActivity.assert_called_once()
-        self.assertFalse(self.database.getUnSyncActivity())
+        self.assertFalse(self.database.pending_ids())
         self.assertIn("1/1 (100%) 成功 1 失败 0", output)
 
     def test_no_pending_records_reports_zero_and_skips_coros_login(self):
-        self.database.saveActivity(11)
-        self.database.updateSyncStatus(11)
+        self.database.save_activities([11])
+        self.database.mark_synced(11)
 
         exit_code, output, errors = self.run_sync()
 
@@ -597,8 +587,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertIn("模块加载耗时：", output)
 
     def test_full_scan_checkpoint_enables_incremental_runs_and_manual_override(self):
-        self.database.saveActivity(11)
-        self.database.updateSyncStatus(11)
+        self.database.save_activities([11])
+        self.database.mark_synced(11)
         with patch.dict(os.environ, {"GARMIN_NEWEST_NUM": "0"}):
             code, output, errors = self.run_sync()
             self.assertEqual(code, 0, errors)
@@ -622,8 +612,8 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertIn("扫描模式：限量增量扫描（最多 6 条）", output)
 
     def test_incremental_scan_inserts_only_new_ids_and_keeps_known_retries(self):
-        from scripts.garmin.garmin_client import GarminClient
-        from utils.activity_scan import ScanState
+        from scripts.garmin.client import GarminClient
+        from scripts.sync.service import ScanState
 
         self.database.save_activities(range(1, 299))
         self.database.mark_synced_many(range(1, 299))
@@ -636,7 +626,7 @@ class GarminSyncCorosTest(unittest.TestCase):
             for start in (0, 100, 200)
         ]
         backend.download_activity.return_value = archive_bytes()
-        self.garmin_factory.return_value = GarminClient(backend=backend)
+        self.garmin_factory.return_value = RealGarminClient(backend=backend)
         code, output, errors = self.run_sync()
         self.assertEqual(code, 0, errors)
         self.assertIn("获取 Garmin 运动：300 条", output)
@@ -648,7 +638,7 @@ class GarminSyncCorosTest(unittest.TestCase):
             ).fetchone(), (299,))
 
     def test_full_scan_releases_earlier_pages_and_discards_partial_results(self):
-        from scripts.garmin.garmin_client import GarminClient
+        from scripts.garmin.client import GarminClient
 
         class Summary(dict):
             pass
@@ -668,7 +658,7 @@ class GarminSyncCorosTest(unittest.TestCase):
 
         backend = Mock()
         backend.list_activities.side_effect = list_activities
-        self.garmin_factory.return_value = GarminClient(backend=backend)
+        self.garmin_factory.return_value = RealGarminClient(backend=backend)
         with patch.dict(os.environ, {"SYNC_FULL_SCAN": "1"}):
             code, _, errors = self.run_sync()
         self.assertEqual(code, 1)
@@ -754,7 +744,7 @@ class GarminSyncCorosTest(unittest.TestCase):
         self.assertIn("OAuth 参数", errors)
         self.assertIn("HTTPS_PROXY", errors)
         self.assertNotIn("test-password", output + errors)
-        self.assertFalse(self.database.getUnSyncActivity())
+        self.assertFalse(self.database.pending_ids())
         self.coros.login.assert_not_called()
 
 

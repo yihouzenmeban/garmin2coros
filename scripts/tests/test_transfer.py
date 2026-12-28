@@ -8,8 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 import zipfile
 
-from scripts.garmin import garmin_sync_coros
-from sync.transfer import ActivityTransfer, ArchiveCache, valid_archive
+from scripts.sync.transfer import ActivityTransfer, ArchiveCache, valid_archive
 
 
 def archive_bytes():
@@ -70,8 +69,8 @@ class ActivityTransferTest(unittest.TestCase):
         self.assertFalse(self.cache.path(11).exists())
 
     def test_personal_api_checks_each_download_once_and_rechecks_cached_files(self):
-        from scripts.garmin.com.personal_api import GarminApiError, PersonalApiBackend
-        from scripts.garmin.garmin_client import GarminClient
+        from scripts.garmin.client import GarminApiError, GarminClient
+        from scripts.garmin.com.personal_api import PersonalApiBackend
         from scripts.tests.test_personal_api import response
 
         content = archive_bytes()
@@ -129,7 +128,7 @@ class ActivityTransferTest(unittest.TestCase):
     def test_cache_validation_io_failure_is_reported_without_download(self):
         self.cache.path(11).write_bytes(archive_bytes())
         error = PermissionError("synthetic read failure")
-        with patch("sync.transfer.zipfile.ZipFile", side_effect=error):
+        with patch("scripts.utils.common.zipfile.ZipFile", side_effect=error):
             result = self.transfer.run(11)
         self.assertEqual(result.stage, "下载")
         self.assertIs(result.error, error)

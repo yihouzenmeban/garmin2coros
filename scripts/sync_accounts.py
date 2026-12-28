@@ -12,20 +12,12 @@ import time
 from typing import TextIO
 from urllib.parse import quote, quote_plus, urlsplit
 
-try:
-    from .account_config import (
-        DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
-        load_accounts, resolve_personal_api_key, worker_environment,
-    )
-    from .runtime_setup import prepare_runtime
-    from .utils.sync_progress import PROGRESS_PREFIX
-except ImportError:
-    from account_config import (
-        DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
-        load_accounts, resolve_personal_api_key, worker_environment,
-    )
-    from runtime_setup import prepare_runtime
-    from utils.sync_progress import PROGRESS_PREFIX
+from .account_config import (
+    DEFAULT_STATE_ROOT, Account, config_path, initialize_config,
+    load_accounts, resolve_personal_api_key, worker_environment,
+)
+from .runtime_setup import prepare_runtime
+from .utils.sync_progress import PROGRESS_PREFIX
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -40,11 +32,12 @@ def log(message: str, stream: TextIO | None = None) -> None:
 
 def worker_command(mode: str, refresh_token: str | None = None) -> list[str]:
     if mode == "--check-auth":
-        return [sys.executable, str(PROJECT_ROOT / "scripts" / "garmin" / "check_auth.py")]
-    if refresh_token:
-        script = "generate_garth_token_browser.py" if refresh_token == "browser" else "generate_garth_token.py"
-        return [sys.executable, str(PROJECT_ROOT / "scripts" / "garmin" / script)]
-    return [sys.executable, str(PROJECT_ROOT / "scripts" / "worker.py"), *([] if mode == "default" else [mode])]
+        args = ["--check-auth"]
+    elif refresh_token:
+        args = ["--refresh-token", refresh_token]
+    else:
+        args = [] if mode == "default" else [mode]
+    return [sys.executable, "-m", "scripts.worker", *args]
 
 
 def _prepare_redactor(env: dict[str, str]) -> Callable[[str], str]:
@@ -69,8 +62,10 @@ def _prepare_redactor(env: dict[str, str]) -> Callable[[str], str]:
             line = line.replace(value, "[REDACTED]")
         if "@" in line:
             # Consume each candidate once, even when it has no domain.
-            line = re.sub(r"[\w.+-]+(@[\w.-]+)?",
-                          lambda match: "[REDACTED]" if match[1] else match[0], line)
+            line = re.sub(
+                r"[\w.+-]+(@[\w.-]+)?",
+                lambda match: "[REDACTED]" if match[1] else match[0], line,
+            )
         if ":" not in line and "=" not in line:
             return line
         # Only the start of a field needs to scan its entire name for "token".
@@ -170,11 +165,7 @@ async def run_accounts(
     accounts: list[Account], mode: str, refresh_token: str | None, jobs: int,
 ) -> int:
     import asyncio
-
-    if __package__:
-        from .account_state import lock_state
-    else:
-        from account_state import lock_state
+    from .account_state import lock_state
 
     semaphore = asyncio.Semaphore(jobs)
     interactive = min(jobs, len(accounts)) == 1
@@ -231,31 +222,14 @@ def parser() -> argparse.ArgumentParser:
     action = result.add_mutually_exclusive_group()
     action.add_argument("--list", action="store_true", help="仅列出组 id、状态和方向，不打印凭据")
     action.add_argument("--init-config", action="store_true", help="创建权限为 0600 的多账号配置，不覆盖已有文件")
-    action.add_argument("--migrate-legacy", metavar="ID", help="迁移旧账号配置和进度到指定组，私有归档旧配置，不执行同步")
     action.add_argument("--refresh-token", choices=("browser", "password"), help="仅为所选组刷新 token，不同步运动")
     action.add_argument("--check-auth", action="store_true", help="验证 Garmin 认证并读取最近一条运动，不执行同步")
-    result.add_argument("--legacy-config", help="仅迁移时指定旧环境配置文件")
     return result
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = parser().parse_args(argv)
     try:
-        if arguments.legacy_config and not arguments.migrate_legacy:
-            raise ValueError("--legacy-config 必须配合 --migrate-legacy。")
-        if arguments.migrate_legacy:
-            if __package__:
-                from .config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
-            else:
-                from config_migration import DEFAULT_LEGACY_FILE, migrate_configuration
-
-            backup = migrate_configuration(
-                arguments.legacy_config or DEFAULT_LEGACY_FILE,
-                config_path(os.environ, arguments.config), arguments.migrate_legacy,
-                DEFAULT_STATE_ROOT, PROJECT_ROOT / "db",
-            )
-            print(f"[{arguments.migrate_legacy}] 配置和进度已迁移，旧配置私有归档至 {backup.parent.name}；未执行同步。")
-            return 0
         if arguments.init_config:
             initialize_config(config_path(os.environ, arguments.config))
             print("已创建 config.local.json，请在本地填写账号组。")
@@ -279,8 +253,10 @@ def main(argv: list[str] | None = None) -> int:
         mode = "--headless-only" if arguments.headless_only else "--browser-only" if arguments.browser_only else "default"
         if arguments.check_auth:
             mode = "--check-auth"
-        selected = [replace(account, env={**account.env, "SYNC_FULL_SCAN": "1" if arguments.full_scan else "0"})
-                    for account in selected]
+        selected = [
+            replace(account, env={**account.env, "SYNC_FULL_SCAN": "1" if arguments.full_scan else "0"})
+            for account in selected
+        ]
         backends = {account.env.get("GARMIN_BACKEND", "garth") for account in selected}
         if backends == {"garth"}:
             prepare_runtime(browser_required=False)

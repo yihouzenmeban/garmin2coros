@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from scripts import account_config, account_state
 from scripts.tests.test_account_config import account_data
-from scripts.garmin.garth_token_store import write_encrypted_token
 
 
 class AccountStateTest(unittest.TestCase):
@@ -194,48 +193,6 @@ class AccountStateTest(unittest.TestCase):
         (state / "garmin.db").symlink_to(other)
         with self.assertRaises(ValueError), account_state.lock_state(self.profile, self.root):
             pass
-
-    def legacy_database(self):
-        source = self.root / "legacy"
-        source.mkdir()
-        with closing(sqlite3.connect(source / "garmin.db")) as connection:
-            with connection:
-                connection.execute("CREATE TABLE progress (activity_id INTEGER)")
-                connection.execute("INSERT INTO progress VALUES (11)")
-        write_encrypted_token(str(source / "garth_token.enc"), "synthetic-salt", "synthetic-token")
-        return source
-
-    def test_explicit_migration_copies_only_to_matching_group_without_changing_source(self):
-        source = self.legacy_database()
-        before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source.iterdir()}
-        target = account_state.migrate_legacy(self.profile, self.profile, self.root / "accounts", source)
-        with closing(sqlite3.connect(target / "garmin.db")) as connection:
-            self.assertEqual(connection.execute("SELECT * FROM progress").fetchall(), [(11,)])
-        self.assertEqual((target / "garth_token.enc").read_bytes(), (source / "garth_token.enc").read_bytes())
-        self.assertEqual((target / "garth_token.enc").stat().st_mode & 0o777, 0o600)
-        self.assertEqual(before, {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source.iterdir()})
-        self.assertEqual(json.loads((target / "binding.json").read_text()), account_state.binding(self.profile))
-        with self.assertRaises(ValueError):
-            account_state.migrate_legacy(self.profile, self.profile, self.root / "accounts", source)
-
-    def test_migration_rejects_different_accounts_or_token_salt(self):
-        source = self.legacy_database()
-        for field, value in (("email", "other@example.invalid"), ("token_salt", "wrong-salt")):
-            data = account_data()
-            data["garmin"][field] = value
-            profile = account_config.parse_config({"accounts": [data]})[0]
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                account_state.migrate_legacy(profile, self.profile, self.root / "accounts", source)
-        self.assertFalse((self.root / "accounts" / self.profile.id).exists())
-
-    def test_migration_of_invalid_database_does_not_leave_partial_bound_state(self):
-        source = self.legacy_database()
-        (source / "garmin.db").write_bytes(b"invalid sqlite database")
-        with self.assertRaises(ValueError):
-            account_state.migrate_legacy(self.profile, self.profile, self.root / "accounts", source)
-        target = self.root / "accounts" / self.profile.id
-        self.assertEqual([path.name for path in target.iterdir()], [".lock"])
-
 
 if __name__ == "__main__":
     unittest.main()

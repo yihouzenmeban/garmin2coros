@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from scripts.garmin.garmin_client import GarminClient
+from scripts.garmin.client import GarminClient
 
 
 class GarminBackendTest(unittest.TestCase):
@@ -11,7 +11,7 @@ class GarminBackendTest(unittest.TestCase):
         backend.download_activity.return_value = b"synthetic-archive"
         client = GarminClient(backend=backend)
         client.ensure_login()
-        self.assertEqual(client.getAllActivities(), [{"activityId": 42}])
+        self.assertEqual(client.get_activity_ids(full_scan=True, is_known_page=lambda _: False), [42])
         client.prepare_downloads()
         self.assertEqual(client.downloadFitActivity(42), b"synthetic-archive")
         client.close_downloads()
@@ -26,4 +26,4 @@ class GarminBackendTest(unittest.TestCase):
             backend = Mock()
             backend.list_activities.return_value = [{"activityId": value}]
             with self.subTest(value=value), self.assertRaises(ValueError):
-                GarminClient(backend=backend).getAllActivities()
+                GarminClient(backend=backend).get_activity_ids(full_scan=True, is_known_page=lambda _: False)

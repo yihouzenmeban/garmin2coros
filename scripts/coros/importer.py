@@ -1,9 +1,18 @@
 from contextlib import nullcontext
+import hashlib
 from pathlib import Path
 from typing import Protocol
 
 from .coros_client import CorosActivityUploadError
-from utils.md5_utils import calculate_md5_file
+
+
+def calculate_md5_file(file_path) -> str:
+    md5 = hashlib.md5()
+    buffer = memoryview(bytearray(64 * 1024))
+    with open(file_path, "rb", buffering=0) as source:
+        while size := source.readinto(buffer):
+            md5.update(buffer[:size])
+    return md5.hexdigest()
 
 
 class StorageClient(Protocol):

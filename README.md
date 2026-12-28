@@ -15,7 +15,7 @@ python3 -m venv .venv
 
 编辑生成的 `config.local.json`，按模板填写账号并启用需要同步的组。
 国际区模板使用 `personal_api`，国区模板使用 `garth`。凭据保存在已忽略的本地配置中。
-字段说明及旧账号迁移见 [配置指南](docs/configuration.md)。
+字段说明见 [配置指南](docs/configuration.md)。
 
 国际区在 [Garmin Connect](https://connect.garmin.com/app/settings/personalApiToken) 创建个人 Key，
 填入 `config.local.json` 的 `garmin.api_key`，然后检查认证：

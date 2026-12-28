@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 import requests
 
-from scripts.garmin.com.personal_api import PersonalApiBackend, GarminApiError
+from scripts.garmin.client import GarminApiError
+from scripts.garmin.com.personal_api import PersonalApiBackend
 from scripts.utils.sync_errors import GarminAuthenticationError
 
 

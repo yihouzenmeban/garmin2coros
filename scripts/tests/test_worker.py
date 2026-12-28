@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import worker
-from scripts.worker_config import load_worker_settings
+from scripts.config import load_worker_settings
 
 
 class WorkerTest(unittest.TestCase):
@@ -58,18 +58,32 @@ class WorkerTest(unittest.TestCase):
         sync.assert_not_called()
 
     def test_browser_refresh_reloads_the_selected_account_token_in_memory(self):
-        from scripts.garmin import garmin_sync_coros
-
         settings = self.settings()
-        with patch("garmin.cn.generate_garth_token_browser.generate_token_via_browser") as generate, \
-             patch("garmin.cn.garth_auth.load_garth") as load, \
-             patch("garmin.cn.garth_token_store.read_encrypted_token", return_value="refreshed-synthetic-token") as read:
+        with patch("scripts.garmin.cn.token_generator.generate_token_via_browser") as generate, \
+             patch("scripts.garmin.cn.garth_auth.load_garth") as load, \
+             patch("scripts.garmin.cn.garth_auth.read_encrypted_token", return_value="refreshed-synthetic-token") as read:
             self.assertEqual(worker.refresh_in_browser(settings, headless=False), 0)
         generate.assert_called_once()
         self.assertEqual(generate.call_args.kwargs["token_path"], settings.paths.token_file)
         self.assertEqual(generate.call_args.kwargs["env"]["GARMIN_EMAIL"], settings.garmin.email)
         read.assert_called_once_with(str(settings.paths.token_file), settings.garmin.token_salt)
         load.return_value.client.loads.assert_called_once_with("refreshed-synthetic-token")
+
+    def test_refresh_token_mode_dispatches_and_rejects_personal_api(self):
+        settings = self.settings()
+        result = {"garmin_domain": "garmin.cn", "username": "u", "token_path": str(settings.paths.token_file),
+                  "token_existed_before": False, "token_exists": True, "token_updated": True}
+        with patch("scripts.garmin.cn.token_generator.generate_token", return_value=result) as pw, \
+             patch("scripts.garmin.cn.token_generator.generate_token_via_browser", return_value=result) as br, \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(worker.refresh_token_mode(settings, "password"), 0)
+            self.assertEqual(worker.refresh_token_mode(settings, "browser"), 0)
+        pw.assert_called_once()
+        br.assert_called_once()
+        personal = self.settings(GARMIN_BACKEND="personal_api", GARMIN_AUTH_DOMAIN="COM",
+                                 GARMIN_PERSONAL_API_KEY="synthetic-key")
+        with self.assertRaises(ValueError):
+            worker.refresh_token_mode(personal, "password")
 
     def test_malformed_worker_settings_fail_before_clients_are_created(self):
         for overrides in ({"SYNC_ACCOUNT_ID": "../escape"}, {"SYNC_UPLOAD_WORKERS": "0"},

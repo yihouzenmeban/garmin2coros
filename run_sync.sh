@@ -18,7 +18,8 @@ if [[ -z "$PYTHON_BIN" ]]; then
   printf '[sync] 未找到可用的 Python 解释器。\n' >&2
   exit 1
 fi
+export PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 if [[ "${SYNC_ACCOUNT_WORKER:-}" == "1" ]]; then
-  exec "$PYTHON_BIN" "$ROOT_DIR/scripts/worker.py" "$@"
+  exec "$PYTHON_BIN" -m scripts.worker "$@"
 fi
-exec "$PYTHON_BIN" "$ROOT_DIR/scripts/sync_accounts.py" "$@"
+exec "$PYTHON_BIN" -m scripts.sync_accounts "$@"

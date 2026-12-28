@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from scripts import runtime_setup
-from scripts.utils.sync_timing import StageTimings
+from scripts.utils.sync_progress import StageTimings
 
 
 class RuntimeSetupTest(unittest.TestCase):

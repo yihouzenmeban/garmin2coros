@@ -144,8 +144,8 @@ class Guard(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'garth', 'playwright', 'requests_oauthlib'}:
             raise RuntimeError('Legacy dependency imported: ' + fullname)
 sys.meta_path.insert(0, Guard())
-from scripts.garmin.factory import create_garmin_client
-from scripts.garmin import garmin_sync_coros
+from scripts.garmin.client import create_garmin_client
+from scripts.sync import service
 client = create_garmin_client({'GARMIN_BACKEND': 'personal_api', 'GARMIN_AUTH_DOMAIN': 'COM',
                                'GARMIN_PERSONAL_API_KEY': 'synthetic-key'})
 client.close_downloads()
@@ -171,7 +171,8 @@ client.close_downloads()
             trace = Path(directory) / "calls.json"
             python = Path(directory) / "python"
             python.write_text(f"#!{sys.executable}\nimport pathlib,sys\np=pathlib.Path({str(trace)!r})\n"
-                              "p.write_text(p.read_text() + sys.argv[1] + '\\n' if p.exists() else sys.argv[1] + '\\n')\n"
+                              "line = ' '.join(sys.argv[1:]) + '\\n'\n"
+                              "p.write_text(p.read_text() + line if p.exists() else line)\n"
                               "sys.exit(3)\n")
             python.chmod(0o700)
             profile = account_config.parse_config({"accounts": [personal_account()]})[0]
@@ -180,16 +181,23 @@ client.close_downloads()
             result = subprocess.run(["bash", "run_sync.sh"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 3)
             self.assertEqual(len(trace.read_text().splitlines()), 1)
-            self.assertIn("worker.py", trace.read_text())
+            self.assertIn("-m scripts.worker", trace.read_text())
 
     def test_auth_check_reads_one_activity_and_closes_client_without_sync(self):
-        from scripts.garmin import check_auth
+        from scripts import worker
+        from scripts.config import load_worker_settings
+
+        settings = load_worker_settings({
+            "SYNC_ACCOUNT_WORKER": "1", "SYNC_ACCOUNT_ID": "account_a",
+            "GARMIN_BACKEND": "personal_api", "GARMIN_AUTH_DOMAIN": "COM",
+            "GARMIN_EMAIL": "a@example.invalid", "GARMIN_PERSONAL_API_KEY": "synthetic-key",
+            "COROS_EMAIL": "c@example.invalid", "COROS_PASSWORD": "synthetic-password",
+        })
         client = Mock()
         client.getActivities.return_value = [{"activityId": 42}]
-        with patch.object(check_auth, "create_garmin_client", return_value=client), \
-             patch.object(check_auth, "load_sync_config", return_value={}), \
+        with patch("scripts.garmin.client.create_garmin_client", return_value=client), \
              redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(check_auth.main(), 0)
+            self.assertEqual(worker.check_auth(settings), 0)
         client.ensure_login.assert_called_once_with()
         client.getActivities.assert_called_once_with(0, 1)
         client.close_downloads.assert_called_once_with()
@@ -229,7 +237,7 @@ client.close_downloads()
             self.assertNotIn("synthetic-key", output.getvalue())
             state = root / "states" / "account_a"
             self.assertEqual({entry.name for entry in state.iterdir()}, {".lock"})
-            self.assertTrue(sync_accounts.worker_command("--check-auth")[-1].endswith("check_auth.py"))
+            self.assertEqual(sync_accounts.worker_command("--check-auth")[-3:], ["-m", "scripts.worker", "--check-auth"])
 
     def test_missing_personal_key_fails_before_preparing_runtime(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):

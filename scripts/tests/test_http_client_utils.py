@@ -1,17 +1,19 @@
 import unittest
 from unittest.mock import patch
 
-from scripts.utils import http_client_utils
+import urllib3
+
+from scripts.utils import common
 
 
 class HttpClientUtilsTest(unittest.TestCase):
     def test_http_pool_keeps_capacity_for_upload_workers_and_certificate_verification(self):
         for proxy in ("", "http://proxy.example.invalid"):
             with self.subTest(proxy=bool(proxy)), \
-                 patch.dict(http_client_utils.os.environ, {"HTTPS_PROXY": proxy}, clear=True), \
-                 patch.object(http_client_utils.urllib3, "PoolManager") as direct, \
-                 patch.object(http_client_utils.urllib3, "ProxyManager") as proxied:
-                http_client_utils.build_http_client()
+                 patch.dict(common.os.environ, {"HTTPS_PROXY": proxy}, clear=True), \
+                 patch.object(urllib3, "PoolManager") as direct, \
+                 patch.object(urllib3, "ProxyManager") as proxied:
+                common.build_http_client()
                 factory = proxied if proxy else direct
                 self.assertEqual(factory.call_args.kwargs["maxsize"], 8)
                 self.assertEqual(factory.call_args.kwargs["cert_reqs"], "CERT_REQUIRED")

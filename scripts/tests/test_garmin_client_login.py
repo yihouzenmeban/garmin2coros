@@ -47,7 +47,7 @@ class GarminClientLoginTest(unittest.TestCase):
 
     def test_restored_session_does_not_report_authentication_failure(self):
         with self.assertNoLogs(garmin_client.logger, level=logging.WARNING):
-            activities = self.client.getActivities(start=0, limit=100)
+            activities = self.client.list_activities(start=0, limit=100)
 
         self.assertEqual(activities, [{"activityId": 42}])
         self.garth.client.loads.assert_called_once_with("saved-test-token")
@@ -60,7 +60,7 @@ class GarminClientLoginTest(unittest.TestCase):
         self.username.side_effect = None
         self.username.return_value = "test-user"
 
-        self.client.ensure_login()
+        self.client.authenticate()
 
         self.has_token.assert_not_called()
         self.read_token.assert_not_called()
@@ -70,7 +70,7 @@ class GarminClientLoginTest(unittest.TestCase):
         self.username.side_effect = RuntimeError("Expired session")
 
         with self.assertLogs(garmin_client.logger, level=logging.WARNING) as logs:
-            self.client.ensure_login()
+            self.client.authenticate()
 
         self.assertTrue(
             any("GARTH_TOKEN validation failed" in message for message in logs.output)
@@ -88,7 +88,7 @@ class GarminClientLoginTest(unittest.TestCase):
         with self.assertRaisesRegex(
             garmin_client.GarminNoLoginException, "Password login failed"
         ):
-            self.client.getActivities(start=0, limit=100)
+            self.client.list_activities(start=0, limit=100)
 
         self.garth.connectapi.assert_not_called()
 
@@ -96,13 +96,13 @@ class GarminClientLoginTest(unittest.TestCase):
         self.has_token.return_value = False
         with patch.dict(os.environ, {"GARMIN_LOGIN_MODE": "browser"}):
             with patch(
-                "scripts.garmin.cn.generate_garth_token_browser.generate_token_via_browser",
+                "scripts.garmin.cn.token_generator.generate_token_via_browser",
                 side_effect=garmin_client.GarminNoLoginException("Browser login failed"),
             ):
                 with self.assertRaisesRegex(
                     garmin_client.GarminNoLoginException, "Browser login failed"
                 ):
-                    self.client.getActivities(start=0, limit=100)
+                    self.client.list_activities(start=0, limit=100)
 
         self.garth.connectapi.assert_not_called()
 
@@ -123,7 +123,7 @@ class GarminClientLoginTest(unittest.TestCase):
 
         def download():
             barrier.wait()
-            return [self.client.downloadFitActivity(11), self.client.downloadFitActivity(22)]
+            return [self.client.download_activity(11), self.client.download_activity(22)]
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(list(pool.map(lambda _: download(), range(2))), [[b"synthetic-fit"] * 2] * 2)
@@ -132,7 +132,7 @@ class GarminClientLoginTest(unittest.TestCase):
             client.loads.assert_called_once_with("refreshed-test-token")
             self.assertEqual(client.download.call_count, 2)
         self.garth.login.assert_not_called()
-        self.client.close_downloads()
+        self.client.close()
         for client in clients:
             client.sess.close.assert_called_once()
 
@@ -142,7 +142,7 @@ class GarminClientLoginTest(unittest.TestCase):
              patch.object(self.client, "_login_with_browser") as browser, \
              patch("time.sleep") as sleep:
             with self.assertRaises(Timeout):
-                self.client.ensure_login()
+                self.client.authenticate()
         self.assertEqual(sleep.call_args_list, [call(60), call(180)])
         self.garth.login.assert_not_called()
         browser.assert_not_called()
@@ -154,7 +154,7 @@ class GarminClientLoginTest(unittest.TestCase):
              patch.object(self.client, "_login_with_browser") as browser, \
              patch("time.sleep") as sleep, \
              self.assertLogs(garmin_client.logger, level=logging.WARNING) as logs:
-            self.client.ensure_login()
+            self.client.authenticate()
         self.assertEqual(restore.call_count, 2)
         sleep.assert_called_once_with(60)
         self.assertIn("UNEXPECTED_EOF_WHILE_READING", " ".join(logs.output))
@@ -172,9 +172,9 @@ class GarminClientLoginTest(unittest.TestCase):
                 self.username.side_effect = RuntimeError("No active session")
                 if isinstance(error, SSLError):
                     with self.assertRaises(SSLError):
-                        self.client.ensure_login()
+                        self.client.authenticate()
                 else:
-                    self.client.ensure_login()
+                    self.client.authenticate()
                     self.garth.login.assert_called_once()
                 sleep.assert_not_called()
 

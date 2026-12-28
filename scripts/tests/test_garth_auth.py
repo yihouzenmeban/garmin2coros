@@ -53,9 +53,9 @@ class GarthTelemetryTest(unittest.TestCase):
 
     def test_token_generator_disables_telemetry_before_garth_initialization(self):
         self.run_isolated("""
-            from scripts.garmin.cn.generate_garth_token import resolve_runtime
+            from scripts.garmin.cn.token_generator import _resolve_password_runtime
 
-            runtime = resolve_runtime()
+            runtime = _resolve_password_runtime("")
 
             assert runtime["garth"].client.telemetry.enabled is False
             assert runtime["garth"].client.telemetry.send_to_logfire is False
@@ -70,7 +70,7 @@ class GarthTelemetryTest(unittest.TestCase):
             os.environ["GARTH_TELEMETRY_ENABLED"] = "false"
             os.environ["GARTH_TELEMETRY_SEND_TO_LOGFIRE"] = "false"
             import garth
-            from scripts.garmin.garth_auth import load_garth
+            from scripts.garmin.cn.garth_auth import load_garth
 
             garth.configure(telemetry_enabled=True, telemetry_callback=Mock())
             loaded_garth = load_garth()

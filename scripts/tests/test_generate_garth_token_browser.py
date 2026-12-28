@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from requests.exceptions import ConnectionError, HTTPError, SSLError, Timeout
 
-from scripts.garmin.cn import generate_garth_token_browser as browser_token
+from scripts.garmin.cn import token_generator as browser_token
 from scripts.garmin.cn import browser_login, oauth
 from scripts.garmin.cn.browser_login import requires_manual_takeover
 
@@ -186,7 +187,7 @@ class OAuthConsumerTest(unittest.TestCase):
 
     def test_exhausted_tls_retries_use_headless_browser_with_group_proxy(self):
         self.http_get.side_effect = SSLError("test-proxy-password")
-        with patch.dict(browser_login.os.environ, {
+        with patch.dict(os.environ, {
             "GARMIN_BROWSER_HEADLESS": "0",
             "HTTPS_PROXY": "http://127.0.0.1:17890",
         }, clear=True):
@@ -289,8 +290,8 @@ class BrowserTokenPreflightTest(unittest.TestCase):
     def test_browser_preparation_precedes_runtime_resolution_and_network_calls(self):
         events = []
         self.prepare.side_effect = lambda **kwargs: events.append("prepare")
-        self.start_patch(patch.object(browser_token, "resolve_runtime",
-                                     side_effect=lambda: events.append("resolve") or self.runtime))
+        self.start_patch(patch.object(browser_token, "_resolve_browser_runtime",
+                                     side_effect=lambda _: events.append("resolve") or self.runtime))
         self.start_patch(patch.object(browser_token, "get_oauth_consumer",
                                      side_effect=RuntimeError("synthetic-stop")))
         with self.assertRaisesRegex(RuntimeError, "synthetic-stop"):
@@ -300,7 +301,7 @@ class BrowserTokenPreflightTest(unittest.TestCase):
 
     def test_preparation_failure_preserves_existing_token(self):
         self.prepare.side_effect = RuntimeError("synthetic-install-failure")
-        resolve = self.start_patch(patch.object(browser_token, "resolve_runtime"))
+        resolve = self.start_patch(patch.object(browser_token, "_resolve_browser_runtime"))
         with self.assertRaisesRegex(RuntimeError, "synthetic-install-failure"):
             browser_token.generate_token_via_browser(env=self.env)
         resolve.assert_not_called()

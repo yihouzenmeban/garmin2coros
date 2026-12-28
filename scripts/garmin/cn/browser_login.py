@@ -3,10 +3,10 @@ import os
 import time
 from urllib.parse import parse_qs, urlparse
 
-from .garth_auth import GARTH_BROWSER_USER_AGENT
+from scripts.utils.common import get_proxy_url
+from .garth_auth import GARTH_BROWSER_USER_AGENT, resolve_domain
 
 DEFAULT_TIMEOUT_SECONDS = 300
-
 
 WEBVIEW_SSO_URL = (
     "https://sso.{domain}/sso/embed"
@@ -19,14 +19,12 @@ WEBVIEW_SSO_URL = (
     "&service=https://sso.{domain}/sso/embed"
 )
 
-
 EMAIL_INPUT_SELECTORS = (
     "input[type='email']",
     "input[name*='email']",
     "input[id*='email']",
     "input[autocomplete='username']",
 )
-
 
 PASSWORD_INPUT_SELECTORS = (
     "input[type='password']",
@@ -35,12 +33,10 @@ PASSWORD_INPUT_SELECTORS = (
     "input[autocomplete='current-password']",
 )
 
-
 SUBMIT_BUTTON_SELECTORS = (
     "button[type='submit']",
     "input[type='submit']",
 )
-
 
 POST_LOGIN_BUTTON_SELECTORS = (
     "button:has-text('Continue')",
@@ -49,14 +45,7 @@ POST_LOGIN_BUTTON_SELECTORS = (
     "button:has-text('Remember me')",
 )
 
-
-MANUAL_STEP_URL_KEYWORDS = (
-    "captcha",
-    "challenge",
-    "2fa",
-    "mfa",
-)
-
+MANUAL_STEP_URL_KEYWORDS = ("captcha", "challenge", "2fa", "mfa")
 
 MANUAL_STEP_TEXT_KEYWORDS = (
     "verification code",
@@ -75,7 +64,6 @@ MANUAL_STEP_TEXT_KEYWORDS = (
 )
 
 
-
 def env_truthy(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
     if value is None:
@@ -83,35 +71,19 @@ def env_truthy(name: str, default: bool = False) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
-
-def resolve_domain(auth_domain: str) -> str:
-    if auth_domain and str(auth_domain).upper() == "CN":
-        return "garmin.cn"
-    return "garmin.com"
-
-
-
 def extract_service_ticket_from_url(url: str) -> str | None:
-    parsed = urlparse(url)
-    ticket = parse_qs(parsed.query).get("ticket", [None])[0]
+    ticket = parse_qs(urlparse(url).query).get("ticket", [None])[0]
     return str(ticket) if ticket else None
 
 
-
 def build_playwright_launch_options() -> dict[str, object]:
-    proxy_url = (
-        os.environ.get("HTTPS_PROXY")
-        or os.environ.get("https_proxy")
-        or os.environ.get("HTTP_PROXY")
-        or os.environ.get("http_proxy")
-    )
+    proxy_url = get_proxy_url()
     options: dict[str, object] = {
         "headless": env_truthy("GARMIN_BROWSER_HEADLESS", default=env_truthy("CI")),
     }
     if proxy_url:
         options["proxy"] = {"server": proxy_url}
     return options
-
 
 
 def _load_sync_playwright():
@@ -124,7 +96,6 @@ def _load_sync_playwright():
             "2. .venv/bin/python -m playwright install chromium"
         ) from exc
     return sync_playwright
-
 
 
 def _find_first_visible_locator(page, selectors):
@@ -140,7 +111,6 @@ def _find_first_visible_locator(page, selectors):
     return None
 
 
-
 def remaining_ms(deadline: float, maximum: int | None = None) -> int:
     remaining = int((deadline - time.monotonic()) * 1000)
     if remaining <= 0:
@@ -148,18 +118,17 @@ def remaining_ms(deadline: float, maximum: int | None = None) -> int:
     return min(remaining, maximum) if maximum is not None else remaining
 
 
-
 def _fill_locator(locator, value: str, deadline: float | None = None) -> bool:
     if locator is None:
         return False
+    kwargs = {"timeout": remaining_ms(deadline, 3000)} if deadline else {}
     try:
-        current_value = locator.input_value(**({"timeout": remaining_ms(deadline, 3000)} if deadline else {}))
+        current_value = locator.input_value(**kwargs)
     except Exception:
         current_value = ""
     if current_value != value:
         locator.fill(value, **({"timeout": remaining_ms(deadline, 3000)} if deadline else {}))
     return True
-
 
 
 def _click_first_visible_locator(page, selectors, deadline: float | None = None) -> bool:
@@ -170,47 +139,35 @@ def _click_first_visible_locator(page, selectors, deadline: float | None = None)
     return True
 
 
-
 def requires_manual_takeover(page) -> bool:
     current_url = str(getattr(page, "url", "")).lower()
     if any(keyword in current_url for keyword in MANUAL_STEP_URL_KEYWORDS):
         return True
-
+    content = ""
     if hasattr(page, "locator"):
         try:
             body = page.locator("body")
-            content = ""
             if body.count():
                 content = str(body.first.inner_text()).lower()
         except Exception:
-            content = ""
-    else:
-        content = ""
-
-    if any(keyword in content for keyword in MANUAL_STEP_TEXT_KEYWORDS):
-        return True
-
-    return False
+            pass
+    return any(keyword in content for keyword in MANUAL_STEP_TEXT_KEYWORDS)
 
 
-
-def attempt_auto_login(page, login_email: str | None, login_password: str | None,
-                       deadline: float | None = None) -> bool:
+def attempt_auto_login(
+    page, login_email: str | None, login_password: str | None, deadline: float | None = None,
+) -> bool:
     if not login_email or not login_password:
         return False
-
     email_locator = _find_first_visible_locator(page, EMAIL_INPUT_SELECTORS)
     password_locator = _find_first_visible_locator(page, PASSWORD_INPUT_SELECTORS)
     submit_locator = _find_first_visible_locator(page, SUBMIT_BUTTON_SELECTORS)
-
     if not email_locator or not password_locator or not submit_locator:
         return False
-
     _fill_locator(email_locator, login_email, deadline)
     _fill_locator(password_locator, login_password, deadline)
     submit_locator.click(timeout=remaining_ms(deadline, 3000) if deadline else 3000)
     return True
-
 
 
 def capture_service_ticket(
@@ -277,6 +234,4 @@ def capture_service_ticket(
 
     if ticket:
         return ticket
-    raise TimeoutError(
-        f"在 {timeout_seconds} 秒内未捕获到 Garmin serviceTicketId。"
-    )
+    raise TimeoutError(f"在 {timeout_seconds} 秒内未捕获到 Garmin serviceTicketId。")

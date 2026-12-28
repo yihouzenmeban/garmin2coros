@@ -3,25 +3,25 @@
 ```text
 run_sync.sh → sync_accounts.py → worker.py → sync/service.py
                    │                            ├─ sync/repository.py
-                   ├─ account_config.py          ├─ GarminClient → com/ 或 cn/
+                   ├─ account_config.py          ├─ garmin/client.py → com/ 或 cn/
                    └─ account_state.py           └─ sync/transfer.py
                                                        ├─ ArchiveCache
                                                        └─ coros/importer.py
-                                                              ├─ oss/factory.py
-                                                              └─ CorosClient
+                                                              ├─ oss/storage.py
+                                                              └─ coros/coros_client.py
 ```
 
-`run_sync.sh` 只选择解释器并转发参数。调度器读取多账号 JSON、校验所选账号、准备依赖，
-持有账号状态锁并启动独立 worker；凭据通过该组的子进程环境传递，日志统一脱敏。
+`run_sync.sh` 选择解释器、导出 `PYTHONPATH` 并通过 `-m scripts.sync_accounts` 或 `-m scripts.worker` 启动。
+调度器读取多账号 JSON、校验所选账号、准备依赖，持有账号状态锁并启动独立 worker；凭据通过该组的子进程环境传递，日志统一脱敏。
 
-`worker_config.py` 在进程边界将传入值转换为 `WorkerSettings`，包含 Garmin、COROS、
-同步选项和 `StatePaths`。业务层接收配置对象，状态目录不依赖模块导入时的环境。
-`worker.py` 负责运行模式、Garth 认证失败后的浏览器刷新及一次重试。
+`config.py` 在进程边界提供运行时环境变量工具和 `WorkerSettings`，包含 Garmin、COROS、同步选项和 `StatePaths`。
+业务层接收配置对象，状态目录不依赖模块导入时的环境。
+`worker.py` 负责同步模式、`--check-auth` 认证检查、`--refresh-token` 刷新、Garth 认证失败后的浏览器刷新及一次重试。
 浏览器刷新完成后会重新载入内存会话，Personal API 不进入浏览器恢复流程。
 
-`sync/service.py` 负责扫描、准备上传、提交有界并发任务、主线程记账和结果汇总。
+`sync/service.py` 包含 `ScanState`，负责扫描、准备上传、提交有界并发任务、主线程记账和结果汇总。
 `sync/transfer.py` 负责单条运动的下载与导入，单独限制下载并发；缓存经过 ZIP CRC 校验，
-使用临时文件原子替换。导入和数据库提交成功后才清理缓存，失败保留以供重试。
+使用 `utils/common.py` 的原子替换写入。导入和数据库提交成功后才清理缓存，失败保留以供重试。
 缓存校验通过不代表 COROS 已接受该运动，导入结果仍由 COROS 客户端判断。
 
 `sync/repository.py` 使用显式数据库路径，集中处理建表、旧结构升级、去重和任务状态。
@@ -29,15 +29,18 @@ run_sync.sh → sync_accounts.py → worker.py → sync/service.py
 连续失败指数退避，Garmin 认证恢复允许立即重试。扫描检查点与上传状态独立。
 扫描周期、批次配额和退避时间见 [配置指南](configuration.md#扫描与启动)。
 
-Garmin 工厂统一创建后端，`GarminClient` 负责公共分页，后端接口只涉及认证、列举和下载。
-`com/` 使用 Personal API；`cn/` 使用 Garth，并兼容旧国际区 Garth 配置。
-国区浏览器逻辑拆为 `browser_login.py`（页面交互）、`oauth.py`（参数获取与令牌交换）
-和 `generate_garth_token_browser.py`（流程与加密落盘）。
+`garmin/client.py` 统一创建后端并负责公共分页，后端接口只涉及认证、列举和下载。
+`com/personal_api.py` 使用 Personal API；`cn/` 使用 Garth，并兼容旧国际区 Garth 配置：
+`browser_login.py`（页面交互）、`oauth.py`（参数获取与令牌交换）、`garth_auth.py`（域名、会话与加密 token 存储）
+和 `token_generator.py`（密码/浏览器刷新流程）。
 
-`coros/importer.py` 封装对象存储上传与 COROS 导入，`oss/factory.py` 按 COROS 区域选择 SDK。
-两种存储共用 `CredentialManager`：明确的过期错误触发一次刷新及上传重试，刷新由锁串行化；
+`coros/coros_client.py` 包含精简后的 `REGION_CONFIG` 与 COROS 登录/导入客户端。
+`coros/importer.py` 封装 MD5 计算、对象存储上传与 COROS 导入。
+`oss/storage.py` 按 COROS 区域延迟导入 SDK（`oss2` 或 `boto3`）并封装 STS 获取与上传，
+与 `oss/credentials.py` 的 `CredentialManager` 共用过期刷新逻辑：明确的过期错误触发一次刷新及上传重试，刷新由锁串行化；
 在途上传保留各自会话，阿里云使用线程独立客户端。刷新期间 bucket 改变会报错，避免导入错位。
 普通网络错误、权限错误和导入拒绝不会被当作 STS 过期。
 
-原 Garmin 同步与 token 命令路径保留为兼容入口，`garmin_db.py` 保留旧方法名适配。
-新增业务应放在对应职责模块中；验证使用离线 mock 与临时数据库，不进行真实登录或上传。
+`utils/common.py` 提供代理读取、延迟加载的 HTTP 客户端、原子写、私密文件创建和 ZIP 校验；
+`utils/sync_progress.py` 提供进度条、失败摘要和阶段耗时统计；`utils/sync_errors.py` 提供脱敏错误分类。
+验证使用离线 mock 与临时数据库，不进行真实登录或上传。

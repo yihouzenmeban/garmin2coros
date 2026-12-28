@@ -1,23 +1,16 @@
-import io
+from collections.abc import Callable
 import re
 import threading
 import time
-from collections.abc import Callable
-import zipfile
 
 import requests
 
-from ..backend import (
+from scripts.config import validate_api_key
+from scripts.garmin.client import (
     ActivitySummary, GarminApiError, PersonalApiAuthenticationError, validate_activities,
 )
-try:
-    from ...utils.sync_errors import (
-        is_transient_network_error, network_error_detail,
-    )
-except ImportError:
-    from utils.sync_errors import (
-        is_transient_network_error, network_error_detail,
-    )
+from scripts.utils.common import valid_zip_archive
+from scripts.utils.sync_errors import is_transient_network_error, network_error_detail
 
 
 BASE_URL = "https://personal.connectapi.garmin.com"
@@ -31,11 +24,11 @@ class PersonalApiBackend:
     # download_activity checks every member's CRC before returning the original bytes.
     validates_downloaded_zip = True
 
-    def __init__(self, api_key: str, *, session_factory: Callable = requests.Session,
-                 sleep: Callable = time.sleep, clock: Callable = time.monotonic):
-        if not api_key.strip() or any(character.isspace() for character in api_key):
-            raise ValueError("Garmin Personal API Key 不能为空或包含空白字符。")
-        self._api_key = api_key
+    def __init__(
+        self, api_key: str, *, session_factory: Callable = requests.Session,
+        sleep: Callable = time.sleep, clock: Callable = time.monotonic,
+    ):
+        self._api_key = validate_api_key(api_key, "Garmin Personal API Key 不能为空或包含空白字符。")
         self._session_factory = session_factory
         self.sleep = sleep
         self.clock = clock
@@ -152,12 +145,8 @@ class PersonalApiBackend:
             content = response.content
         finally:
             response.close()
-        try:
-            with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                if not archive.namelist() or archive.testzip() is not None:
-                    raise GarminApiError("Garmin Personal API 返回了损坏的运动 ZIP。")
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
-            raise GarminApiError("Garmin Personal API 返回了无效的运动 ZIP。") from None
+        if not valid_zip_archive(content):
+            raise GarminApiError("Garmin Personal API 返回了无效或损坏的运动 ZIP。")
         return content
 
     def close(self) -> None:

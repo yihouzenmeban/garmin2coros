@@ -5,33 +5,25 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
-import tempfile
 
-try:
-    from .account_config import Account, DEFAULT_STATE_ROOT, validate_id
-except ImportError:
-    from account_config import Account, DEFAULT_STATE_ROOT, validate_id
+from .account_config import Account, DEFAULT_STATE_ROOT
+from .config import validate_id
+from .utils.common import atomic_write, write_private_file
 
 
 def binding(account: Account) -> dict[str, str | int]:
     garmin = account.env["GARMIN_EMAIL"].strip().casefold() + "\n" + account.env["GARMIN_AUTH_DOMAIN"]
     coros = account.env["COROS_EMAIL"].strip().casefold()
-    return {"version": 1, "id": account.id,
-            "garmin": hashlib.sha256(garmin.encode()).hexdigest(),
-            "coros": hashlib.sha256(coros.encode()).hexdigest()}
-
-
-def same_identity(first: Account, second: Account) -> bool:
-    return all(binding(first)[key] == binding(second)[key] for key in ("garmin", "coros"))
+    return {
+        "version": 1, "id": account.id,
+        "garmin": hashlib.sha256(garmin.encode()).hexdigest(),
+        "coros": hashlib.sha256(coros.encode()).hexdigest(),
+    }
 
 
 def write_binding(state: Path, account: Account) -> None:
-    descriptor = os.open(state / "binding.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as metadata:
-        json.dump(binding(account), metadata)
-        metadata.write("\n")
+    write_private_file(state / "binding.json", json.dumps(binding(account)) + "\n")
 
 
 def valid_binding(metadata: object, account_id: str) -> bool:
@@ -96,17 +88,8 @@ def unused_state(state: Path) -> bool:
 
 
 def replace_binding(state: Path, account: Account) -> None:
-    descriptor, name = tempfile.mkstemp(prefix=".binding-", suffix=".tmp", dir=state)
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as metadata:
-            json.dump(binding(account), metadata)
-            metadata.write("\n")
-            metadata.flush()
-            os.fsync(metadata.fileno())
-        os.replace(temporary, state / "binding.json")
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write(state / "binding.json", json.dumps(binding(account)) + "\n",
+                 prefix=".binding-", fsync=True)
 
 
 @contextmanager
@@ -148,56 +131,3 @@ def lock_state(account: Account, root: str | Path = DEFAULT_STATE_ROOT, bind: bo
             yield state
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def migrate_legacy(
-    account: Account, legacy: Account, root: str | Path = DEFAULT_STATE_ROOT,
-    source_dir: str | Path | None = None,
-) -> Path:
-    if source_dir is None:
-        source_dir = Path(__file__).resolve().parents[1] / "db"
-    source = Path(source_dir)
-    if not same_identity(account, legacy):
-        raise ValueError("旧配置与目标账号组不匹配，拒绝迁移。")
-    token = source / "garth_token.enc"
-    files = [source / name for name in ("garmin.db", "garth_token.enc")
-             if (source / name).exists()]
-    if not files or any(path.is_symlink() or not path.is_file() for path in files):
-        raise ValueError("没有可迁移的旧状态，或旧状态文件不安全。")
-    if token.exists():
-        if account.env["GARMIN_TOKEN_SALT"] != legacy.env["GARMIN_TOKEN_SALT"]:
-            raise ValueError("迁移 token 时必须沿用旧 GARMIN_TOKEN_SALT。")
-        try:
-            try:
-                from .garmin.garth_token_store import read_encrypted_token
-            except ImportError:
-                from garmin.garth_token_store import read_encrypted_token
-            read_encrypted_token(str(token), account.env["GARMIN_TOKEN_SALT"])
-        except Exception:
-            raise ValueError("旧 token 无法解密，迁移未执行。") from None
-    with lock_state(account, root, bind=False) as state:
-        if any(path.name != ".lock" for path in state.iterdir()):
-            raise ValueError("目标账号组已有状态，拒绝覆盖。")
-        copied = []
-        try:
-            with tempfile.TemporaryDirectory(prefix=".migration-", dir=state) as directory:
-                staging = Path(directory)
-                for path in files:
-                    target = staging / path.name
-                    if path.suffix == ".db":
-                        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as old_db:
-                            with closing(sqlite3.connect(target)) as new_db:
-                                old_db.backup(new_db)
-                    else:
-                        shutil.copyfile(path, target)
-                    os.chmod(target, 0o600)
-                write_binding(staging, account)
-                for path in staging.iterdir():
-                    destination = state / path.name
-                    os.replace(path, destination)
-                    copied.append(destination)
-        except Exception:
-            for path in copied:
-                path.unlink()
-            raise ValueError("旧状态迁移失败，目标未保留部分进度。") from None
-    return state

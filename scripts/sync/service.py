@@ -1,21 +1,53 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import json
+import math
+from pathlib import Path
 import sys
 import threading
+import time
 
-from worker_config import WorkerSettings, load_worker_settings
-from garmin.factory import create_garmin_client
-from garmin.backend import GarminApiError
+from scripts.config import WorkerSettings, load_worker_settings
+from scripts.coros.coros_client import CorosActivityUploadError, CorosClient
+from scripts.coros.importer import CorosImporter
+from scripts.garmin.client import GarminApiError, create_garmin_client
+from scripts.garmin.cn.garth_auth import GarthOAuthConsumerError
+from scripts.oss.storage import StsTokenError, create_storage_client
+from scripts.utils.common import atomic_write
+from scripts.utils.sync_errors import (
+    GARMIN_AUTH_EXIT_CODE, error_chain, is_garmin_auth_error, network_error_detail,
+)
+from scripts.utils.sync_progress import FailureSummary, StageTimings, SyncProgress
 from .repository import SyncRepository
-from garmin.garth_auth import GarthOAuthConsumerError
-from coros.coros_client import CorosActivityUploadError, CorosClient
-from coros.importer import CorosImporter
-from oss.factory import create_storage_client
-from oss.sts_token_error import StsTokenError
-from utils.sync_progress import FailureSummary, SyncProgress
-from utils.activity_scan import ScanState
-from utils.sync_timing import StageTimings
-from utils.sync_errors import GARMIN_AUTH_EXIT_CODE, error_chain, is_garmin_auth_error, network_error_detail
 from .transfer import ActivityTransfer, ArchiveCache, TransferResult
+
+
+FULL_SCAN_INTERVAL = 7 * 86400
+
+
+class ScanState:
+    def __init__(self, path: str | Path, clock=None):
+        self.path = Path(path)
+        self.clock = clock or time.time
+
+    def should_full_scan(self, known_ids: set[int] | bool, requested: bool = False) -> bool:
+        if requested or not known_ids:
+            return True
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            previous = data["last_full_scan"]
+            if data.get("version") != 1 or type(previous) not in (int, float) or not math.isfinite(previous):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+        elapsed = self.clock() - previous
+        return elapsed < 0 or elapsed >= FULL_SCAN_INTERVAL
+
+    def mark_complete(self) -> None:
+        atomic_write(
+            self.path,
+            json.dumps({"version": 1, "last_full_scan": self.clock()}) + "\n",
+            prefix=".scan-",
+        )
 
 
 def error_detail(error: Exception) -> str:
@@ -92,9 +124,7 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
             return 0
 
         stage = "登录 COROS"
-        coros_client = CorosClient(
-            settings.coros.email, settings.coros.password
-        )
+        coros_client = CorosClient(settings.coros.email, settings.coros.password)
         with timings.measure(stage):
             coros_client.login()
 
@@ -202,17 +232,16 @@ def main(module_load_seconds: float = 0.0, *, settings: WorkerSettings | None = 
             stage = "记录同步失败"
             raise persistence_error
         failures.write()
-        print(
-            f"同步结果：成功 {progress.succeeded} 条，失败 {progress.failed} 条",
-            flush=True,
-        )
+        print(f"同步结果：成功 {progress.succeeded} 条，失败 {progress.failed} 条", flush=True)
         return GARMIN_AUTH_EXIT_CODE if needs_auth else 1 if progress.failed else 0
     except Exception as error:
         report_failure(stage, error)
         return GARMIN_AUTH_EXIT_CODE if stage in {"获取 Garmin 运动", "Garmin 登录", "准备下载会话"} and is_garmin_auth_error(error) else 1
     finally:
-        for resource, method in ((garmin_db, "close"), (garmin_client, "close_downloads"),
-                                 (importer, "close"), (coros_client, "close")):
+        for resource, method in (
+            (garmin_db, "close"), (garmin_client, "close_downloads"),
+            (importer, "close"), (coros_client, "close"),
+        ):
             if resource is not None:
                 try:
                     getattr(resource, method)()

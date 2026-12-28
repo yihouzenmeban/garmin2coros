@@ -8,12 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.garmin import garmin_sync_coros
-from coros.coros_client import CorosActivityUploadError
-from coros.importer import CorosImporter
-from oss.ali_oss_client import AliOssClient
-from oss.aws_oss_client import AwsOssClient
-from oss.credentials import CredentialManager, UploadSession
+from scripts.coros.coros_client import CorosActivityUploadError, CorosClient
+from scripts.coros.importer import CorosImporter
+from scripts.oss.storage import AliOssClient, AwsOssClient
+from scripts.oss.credentials import CredentialManager, UploadSession
 
 
 class AliActivityUploadTest(unittest.TestCase):
@@ -104,7 +102,7 @@ class AliActivityUploadTest(unittest.TestCase):
 
 class CorosActivityUploadTest(unittest.TestCase):
     def setUp(self):
-        self.client = garmin_sync_coros.CorosClient(
+        self.client = CorosClient(
             "test@example.invalid", "test-password"
         )
         self.client.accessToken = "test-access-token"
@@ -185,7 +183,7 @@ class CorosActivityUploadTest(unittest.TestCase):
             path = Path(directory) / "42.zip"
             path.write_bytes(content)
             reader = Mock(wraps=io.BytesIO(content))
-            with patch("utils.md5_utils.open", return_value=closing(reader)):
+            with patch("scripts.coros.importer.open", return_value=closing(reader)):
                 CorosImporter(self.client, storage).import_activity(42, path)
 
         storage.multipart_upload.assert_called_once_with(str(path), f"test-user/{checksum}.zip")

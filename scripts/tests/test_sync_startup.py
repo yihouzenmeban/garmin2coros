@@ -21,7 +21,7 @@ class ShellLauncherTest(unittest.TestCase):
             launcher.chmod(0o700)
             (root / "bash").symlink_to("/bin/bash")
             python = root / "explicit python"
-            python.write_text('#!/bin/bash\nprintf \'%s\\0\' "$PWD" "$@"\nexit 23\n')
+            python.write_text('#!/bin/bash\nprintf \'%s\\0\' "$PWD" "$PYTHONPATH" "$@"\nexit 23\n')
             python.chmod(0o700)
             env = {"PATH": str(root), "PYTHON_BIN": str(python)}
             arguments = ["--synthetic", "two words", "", "*", "quote'\"", "line\nbreak"]
@@ -39,7 +39,7 @@ class ShellLauncherTest(unittest.TestCase):
                     self.assertEqual(
                         result.stdout.split(b"\0")[:-1],
                         [os.fsencode(value) for value in (
-                            cwd, project / "scripts" / "sync_accounts.py", *arguments,
+                            cwd, project, "-m", "scripts.sync_accounts", *arguments,
                         )],
                     )
 
@@ -50,15 +50,15 @@ class SyncStartupTest(unittest.TestCase):
 import importlib, importlib.abc, json, sys
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        optional = {"oss2", "boto3"}
-        if fullname.split(".")[0] in optional or fullname.endswith("generate_garth_token_browser"):
+        optional = {"oss2", "boto3", "playwright"}
+        if fullname.split(".")[0] in optional or fullname.endswith(("browser_login", "token_generator")):
             raise RuntimeError("Optional dependency loaded before it is needed: " + fullname)
 sys.meta_path.insert(0, Guard())
 importlib.import_module(sys.argv[1])
 print(json.dumps({"ready": True}))
 '''
         env = {**os.environ, "GARTH_TELEMETRY_ENABLED": "false", "GARTH_TELEMETRY_SEND_TO_LOGFIRE": "false"}
-        for module in ("scripts.garmin.garmin_sync_coros",):
+        for module in ("scripts.worker", "scripts.sync.service"):
             with self.subTest(module=module):
                 result = subprocess.run([sys.executable, "-c", code, module], cwd=PROJECT_ROOT, env=env,
                                         capture_output=True, text=True, timeout=30)
@@ -68,22 +68,21 @@ print(json.dumps({"ready": True}))
     def test_storage_creation_loads_only_the_selected_region_sdk(self):
         code = '''
 import importlib.abc, json, sys, types
+from unittest.mock import patch
 region = int(sys.argv[1])
-selected = "ali" if region == 2 else "aws"
+blocked = {"boto3", "botocore"} if region == 2 else {"oss2"}
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname in {"oss.ali_oss_client", "oss.aws_oss_client"}:
+        if fullname.split(".")[0] in blocked:
             raise RuntimeError("Unselected storage SDK loaded: " + fullname)
 sys.meta_path.insert(0, Guard())
-from scripts.garmin import garmin_sync_coros
-name = "oss." + selected + "_oss_client"
-module = types.ModuleType(name)
-class Storage:
+from scripts.oss import storage
+class FakeClient:
     def __init__(self, **kwargs):
         self.options = kwargs
-setattr(module, "AliOssClient" if selected == "ali" else "AwsOssClient", Storage)
-sys.modules[name] = module
-client = garmin_sync_coros.create_storage_client(types.SimpleNamespace(regionId=region, accessToken="synthetic-token"))
+target = "AliOssClient" if region == 2 else "AwsOssClient"
+with patch.object(storage, target, FakeClient):
+    client = storage.create_storage_client(types.SimpleNamespace(regionId=region, accessToken="synthetic-token"))
 print(json.dumps(client.options))
 '''
         for region in (1, 2, 3):

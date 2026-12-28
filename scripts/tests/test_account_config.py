@@ -62,9 +62,7 @@ class AccountConfigTest(unittest.TestCase):
         environment = account_config.worker_environment(profile, {"SYNC_PROGRESS_TTY": "1"})
         self.assertNotIn("SYNC_PROGRESS_TTY", environment)
 
-    def test_upload_workers_survive_initialization_and_legacy_conversion_as_integer(self):
-        from scripts.config_migration import legacy_profile
-
+    def test_upload_workers_survive_initialization_as_integer(self):
         data = account_data()
         data["options"] = {"SYNC_UPLOAD_WORKERS": 2}
         profile = account_config.parse_config({"accounts": [data]})[0]
@@ -73,7 +71,6 @@ class AccountConfigTest(unittest.TestCase):
             account_config.initialize_config(path, seed=profile)
             migrated = account_config.load_accounts(path, env={})[0]
         self.assertEqual(migrated.env["SYNC_UPLOAD_WORKERS"], "2")
-        self.assertEqual(legacy_profile(profile.env, "account_a").env["SYNC_UPLOAD_WORKERS"], "2")
 
     def test_defaults_and_group_options_are_merged_without_credentials_in_repr(self):
         data = account_data()
@@ -162,20 +159,16 @@ class AccountConfigTest(unittest.TestCase):
         self.assertEqual(env["SYNC_ACCOUNT_WORKER"], "1")
         self.assertEqual(env["SYNC_ACCOUNT_ID"], "account_a")
 
-    def test_config_import_scopes_all_paths_before_clients_import(self):
+    def test_worker_settings_scope_all_paths_per_account(self):
         with tempfile.TemporaryDirectory() as directory:
             for account_id in ("account_a", "account_b"):
-                env = {**os.environ, "SYNC_ACCOUNT_ID": account_id,
-                       "SYNC_STATE_ROOT": directory}
-                output = subprocess.check_output([
-                    sys.executable, "-c",
-                    "from scripts import config; import json; "
-                    "print(json.dumps([config.DB_DIR, config.GARTH_TOKEN_FILE, "
-                    "config.GARMIN_FIT_DIR]))",
-                ], env=env, text=True)
-                paths = [Path(value) for value in json.loads(output)]
-                self.assertEqual(paths[0], Path(directory) / account_id)
-                self.assertTrue(all(path.is_relative_to(paths[0]) for path in paths[1:]))
+                profile = account_config.parse_config({"accounts": [account_data(account_id)]})[0]
+                env = account_config.worker_environment(profile, {}, directory)
+                paths = account_config.runtime_config.load_worker_settings(env).paths
+                self.assertEqual(paths.state_dir, Path(directory).resolve() / account_id)
+                self.assertTrue(paths.database.is_relative_to(paths.state_dir))
+                self.assertTrue(paths.token_file.is_relative_to(paths.state_dir))
+                self.assertTrue(paths.fit_dir.is_relative_to(paths.state_dir))
 
     def test_worker_partial_browser_env_does_not_gain_other_account_values(self):
         runtime = account_config.runtime_config
@@ -228,7 +221,7 @@ class AccountConfigTest(unittest.TestCase):
         })
         self.assertFalse(any(key.upper() in {"GARTH_TOKEN", "GARTH_HOME"} for key in env))
         result = subprocess.run([
-            sys.executable, "-c", "from scripts.garmin.garth_auth import load_garth; "
+            sys.executable, "-c", "from scripts.garmin.cn.garth_auth import load_garth; "
             "garth = load_garth(); assert garth.client.oauth1_token is None",
         ], env=env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0)

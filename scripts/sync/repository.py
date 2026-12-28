@@ -146,10 +146,6 @@ class SyncRepository:
         with self._connection() as connection:
             return connection.execute("SELECT 1 FROM garmin_activity LIMIT 1").fetchone() is not None
 
-    def contains_all(self, activity_ids: list[int]) -> bool:
-        with self._connection() as connection:
-            return all(_batch_known(connection, batch) for batch in _id_batches(activity_ids))
-
     def pending_ids(self, limit: int = 1000) -> list[int]:
         if limit < 1:
             raise ValueError("Batch size must be positive.")
