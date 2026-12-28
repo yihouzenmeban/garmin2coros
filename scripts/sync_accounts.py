@@ -176,7 +176,9 @@ async def run_accounts(
             operation = "Garmin 认证检查" if mode == "--check-auth" else "Garmin → COROS"
             log(f"[{account.id}] 开始 {operation}")
             try:
-                with lock_state(account, DEFAULT_STATE_ROOT, bind=mode != "--check-auth"):
+                # Garth can persist a session even during an authentication check.
+                bind = mode != "--check-auth" or account.env["GARMIN_BACKEND"] == "garth"
+                with lock_state(account, DEFAULT_STATE_ROOT, bind=bind):
                     exit_code = await run_worker(account, mode, refresh_token, interactive)
             except Exception as error:
                 exit_code = 1

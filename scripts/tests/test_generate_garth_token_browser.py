@@ -287,15 +287,23 @@ class BrowserTokenPreflightTest(unittest.TestCase):
         self.start_patch(patch.object(browser_token, "apply_runtime_env"))
         self.prepare = self.start_patch(patch.object(browser_token, "prepare_runtime", create=True))
 
+    def test_refresh_requires_a_path_before_preparing_login(self):
+        with patch.object(browser_token, "load_garth", side_effect=AssertionError("unexpected login")), \
+             patch.object(browser_token, "get_oauth_consumer", side_effect=AssertionError("unexpected OAuth")):
+            for generate in (browser_token.generate_token, browser_token.generate_token_via_browser):
+                with self.subTest(generate=generate.__name__), self.assertRaisesRegex(ValueError, "token"):
+                    generate(env=self.env, token_path="")
+        self.prepare.assert_not_called()
+
     def test_browser_preparation_precedes_runtime_resolution_and_network_calls(self):
         events = []
         self.prepare.side_effect = lambda **kwargs: events.append("prepare")
         self.start_patch(patch.object(browser_token, "_resolve_browser_runtime",
-                                     side_effect=lambda _: events.append("resolve") or self.runtime))
+                                     side_effect=lambda: events.append("resolve") or self.runtime))
         self.start_patch(patch.object(browser_token, "get_oauth_consumer",
                                      side_effect=RuntimeError("synthetic-stop")))
         with self.assertRaisesRegex(RuntimeError, "synthetic-stop"):
-            browser_token.generate_token_via_browser(env=self.env)
+            browser_token.generate_token_via_browser(env=self.env, token_path=self.token_path)
         self.assertEqual(events, ["prepare", "resolve"])
         self.prepare.assert_called_once_with(browser_required=True)
 
@@ -303,7 +311,7 @@ class BrowserTokenPreflightTest(unittest.TestCase):
         self.prepare.side_effect = RuntimeError("synthetic-install-failure")
         resolve = self.start_patch(patch.object(browser_token, "_resolve_browser_runtime"))
         with self.assertRaisesRegex(RuntimeError, "synthetic-install-failure"):
-            browser_token.generate_token_via_browser(env=self.env)
+            browser_token.generate_token_via_browser(env=self.env, token_path=self.token_path)
         resolve.assert_not_called()
         self.assertEqual(self.token_path.read_bytes(), b"existing-test-encrypted-token")
 

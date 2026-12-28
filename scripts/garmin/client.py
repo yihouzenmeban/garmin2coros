@@ -98,10 +98,9 @@ def create_garmin_client(
         backend = PersonalApiBackend(config.api_key)
     elif config.backend == "garth":
         from scripts.garmin.cn.garth_backend import GarthBackend
-        options = {} if token_path is None else {"token_path": str(token_path)}
         backend = GarthBackend(
             config.email, config.password, config.domain,
-            token_salt=config.token_salt, **options,
+            token_salt=config.token_salt, token_path=token_path,
         )
     else:
         raise ValueError("不支持的 Garmin backend。")

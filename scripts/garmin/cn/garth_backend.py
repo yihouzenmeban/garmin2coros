@@ -13,7 +13,7 @@ from scripts.utils.sync_errors import (
 from .garth_auth import (
     GarthOAuthConsumerError, GarthTokenStoreError, apply_browser_user_agent,
     configure_domain, has_encrypted_token, load_garth, read_encrypted_token,
-    remove_garth_user_agent, write_encrypted_token,
+    remove_garth_user_agent, require_token_path, write_encrypted_token,
 )
 
 
@@ -44,13 +44,13 @@ def _requires_login(func):
 
 
 class GarthBackend:
-    def __init__(self, email, password, auth_domain, token_salt=None, token_path=""):
+    def __init__(self, email, password, auth_domain, token_salt=None, *, token_path):
         self.auth_domain = auth_domain
         self.email = email
         self.password = password
         self.garthClient = garth
         self.token_salt = token_salt
-        self.token_path = token_path
+        self.token_path = str(require_token_path(token_path))
         self._download_snapshot = None
         self._download_local = threading.local()
         self._download_clients = []

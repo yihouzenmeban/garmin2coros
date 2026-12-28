@@ -102,6 +102,47 @@ class SyncAccountsTest(unittest.TestCase):
         self.run_main(["--account", "account_b", "--refresh-token", "password"])
         self.prepare_runtime.assert_called_once_with(browser_required=False)
 
+    def test_garth_auth_check_saves_a_bound_token_usable_by_the_next_sync(self):
+        self.worker.write_text("""
+import os
+from unittest.mock import Mock, PropertyMock, patch
+from scripts import worker
+
+os.environ['GARMIN_LOGIN_MODE'] = 'password'
+garth = Mock()
+garth.client.sess.headers = {}
+garth.client.dumps.return_value = 'synthetic-session'
+type(garth.client).username = PropertyMock(side_effect=[RuntimeError(), 'sample'])
+garth.connectapi.return_value = []
+with patch('scripts.garmin.cn.garth_backend.garth', garth):
+    raise SystemExit(worker.main(['--check-auth']))
+""")
+        code, output = self.run_main(["--account", "account_b", "--check-auth"])
+        self.assertEqual(code, 0, output)
+        account = account_config.load_accounts(self.config)[1]
+        state = self.state_root / account.id
+        self.assertTrue((state / "garth_token.enc").is_file())
+        with account_state.lock_state(account, self.state_root):
+            self.assertEqual(json.loads((state / "binding.json").read_text()), account_state.binding(account))
+
+    def test_auth_check_rejects_a_different_identity_before_starting_the_worker(self):
+        account = account_config.load_accounts(self.config)[1]
+        with account_state.lock_state(account, self.state_root) as state:
+            token = state / "garth_token.enc"
+            token.write_bytes(b"retained")
+        for backend in ("garth", "personal_api"):
+            with self.subTest(backend=backend):
+                data = account_data(account.id)
+                data["garmin"].update(email="changed@example.invalid", backend=backend)
+                if backend == "personal_api":
+                    data["garmin"]["api_key"] = "synthetic-key"
+                self.config.write_text(json.dumps({"accounts": [data]}))
+                code, output = self.run_main(["--check-auth"])
+                self.assertEqual(code, 1, output)
+                self.assertIn("绑定不一致", output)
+                self.assertFalse((state / "worker.json").exists())
+                self.assertEqual(token.read_bytes(), b"retained")
+
     def test_browser_actions_defer_browser_preparation_to_login_worker(self):
         for args in (["--browser-only"], ["--refresh-token", "browser"], []):
             with self.subTest(args=args):

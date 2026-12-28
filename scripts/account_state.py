@@ -112,22 +112,21 @@ def lock_state(account: Account, root: str | Path = DEFAULT_STATE_ROOT, bind: bo
             metadata = state / "binding.json"
             if any(path.is_symlink() for path in state.iterdir()):
                 raise ValueError("账号状态文件不能是符号链接。")
-            if bind:
-                if metadata.exists():
-                    try:
-                        stored = json.loads(metadata.read_text())
-                        if not valid_binding(stored, account.id):
-                            raise ValueError
-                    except (OSError, UnicodeError, ValueError):
-                        raise ValueError("账号绑定已损坏；请检查绑定文件或使用新 id。") from None
-                    if stored != binding(account):
-                        if not unused_state(state):
-                            raise ValueError("账号绑定不一致，状态非空或无法确认为空；请使用新 id，不能复用此组进度。")
-                        replace_binding(state, account)
-                elif any(path.name != ".lock" for path in state.iterdir()):
-                    raise ValueError("发现未绑定的旧状态，请显式迁移或使用新 id。")
-                else:
-                    write_binding(state, account)
+            if metadata.exists():
+                try:
+                    stored = json.loads(metadata.read_text())
+                    if not valid_binding(stored, account.id):
+                        raise ValueError
+                except (OSError, UnicodeError, ValueError):
+                    raise ValueError("账号绑定已损坏；请检查绑定文件或使用新 id。") from None
+                if stored != binding(account):
+                    if not bind or not unused_state(state):
+                        raise ValueError("账号绑定不一致，请核对账号或使用新 id。")
+                    replace_binding(state, account)
+            elif any(path.name != ".lock" for path in state.iterdir()):
+                raise ValueError("发现未绑定的旧状态，请核对状态目录或使用新 id。")
+            elif bind:
+                write_binding(state, account)
             yield state
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)

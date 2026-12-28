@@ -2,8 +2,9 @@ import io
 import os
 from contextlib import redirect_stdout
 from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from scripts import worker
 from scripts.config import load_worker_settings
@@ -84,6 +85,40 @@ class WorkerTest(unittest.TestCase):
                                  GARMIN_PERSONAL_API_KEY="synthetic-key")
         with self.assertRaises(ValueError):
             worker.refresh_token_mode(personal, "password")
+
+    def test_password_refresh_persists_session_before_optional_profile_lookup(self):
+        from scripts.garmin.cn.garth_auth import read_encrypted_token
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings = self.settings(SYNC_STATE_ROOT=directory)
+            garth = Mock()
+            garth.client.sess.headers = {}
+            garth.client.dumps.return_value = "synthetic-session"
+            persisted = []
+
+            def profile():
+                persisted.append(settings.paths.token_file.exists())
+                raise TimeoutError("profile timeout")
+
+            type(garth.client).username = PropertyMock(side_effect=profile)
+            with patch("scripts.garmin.cn.token_generator.load_garth", return_value=garth), \
+                 redirect_stdout(io.StringIO()):
+                status = worker.refresh_token_mode(settings, "password")
+            self.assertEqual(persisted, [True])
+            self.assertEqual(status, 0)
+            self.assertEqual(read_encrypted_token(str(settings.paths.token_file), settings.garmin.token_salt),
+                             "synthetic-session")
+
+    def test_interrupted_token_replacement_preserves_previous_session(self):
+        from scripts.garmin.cn.garth_auth import read_encrypted_token, write_encrypted_token
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "garth_token.enc"
+            write_encrypted_token(str(path), "sample", "previous")
+            with patch("os.replace", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+                write_encrypted_token(str(path), "sample", "new")
+            self.assertEqual(read_encrypted_token(str(path), "sample"), "previous")
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_malformed_worker_settings_fail_before_clients_are_created(self):
         for overrides in ({"SYNC_ACCOUNT_ID": "../escape"}, {"SYNC_UPLOAD_WORKERS": "0"},

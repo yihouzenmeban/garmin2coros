@@ -1,10 +1,16 @@
 import unittest
 from unittest.mock import Mock
 
-from scripts.garmin.client import GarminClient
+from scripts.config import GarminConfig
+from scripts.garmin.client import GarminClient, create_garmin_client
 
 
 class GarminBackendTest(unittest.TestCase):
+    def test_garth_requires_an_account_token_path_before_login(self):
+        for path in (None, ""):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "token"):
+                create_garmin_client(GarminConfig("garth", "CN"), token_path=path)
+
     def test_client_delegates_authentication_page_download_and_cleanup(self):
         backend = Mock()
         backend.list_activities.return_value = [{"activityId": 42}]

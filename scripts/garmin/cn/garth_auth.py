@@ -1,6 +1,9 @@
 import base64
 import hashlib
 import os
+from pathlib import Path
+
+from scripts.utils.common import atomic_write
 
 
 GARTH_BROWSER_USER_AGENT = (
@@ -61,6 +64,12 @@ def _build_fernet(token_salt: str):
     return Fernet(base64.urlsafe_b64encode(key))
 
 
+def require_token_path(value: object) -> Path:
+    if not isinstance(value, (str, Path)) or Path(value).name in {"", ".."}:
+        raise ValueError("Garth 需要指定账号的 token 文件路径。")
+    return Path(value)
+
+
 def has_encrypted_token(token_path: str) -> bool:
     return os.path.exists(token_path)
 
@@ -84,7 +93,7 @@ def read_encrypted_token(token_path: str, token_salt: str) -> str:
 
 
 def write_encrypted_token(token_path: str, token_salt: str, garth_token: str) -> None:
-    os.makedirs(os.path.dirname(token_path), exist_ok=True)
+    path = require_token_path(token_path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     encrypted_token = _build_fernet(token_salt).encrypt(garth_token.encode("utf-8"))
-    with open(token_path, "wb") as file:
-        file.write(encrypted_token)
+    atomic_write(path, encrypted_token, prefix=".token-", fsync=True)

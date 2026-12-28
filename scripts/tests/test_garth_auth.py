@@ -55,7 +55,7 @@ class GarthTelemetryTest(unittest.TestCase):
         self.run_isolated("""
             from scripts.garmin.cn.token_generator import _resolve_password_runtime
 
-            runtime = _resolve_password_runtime("")
+            runtime = _resolve_password_runtime()
 
             assert runtime["garth"].client.telemetry.enabled is False
             assert runtime["garth"].client.telemetry.send_to_logfire is False
