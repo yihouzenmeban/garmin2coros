@@ -93,19 +93,25 @@ import importlib.abc, json, sys, types
 from unittest.mock import patch
 region = int(sys.argv[1])
 blocked = {"boto3", "botocore"} if region == 2 else {"oss2"}
+other_provider = "scripts.oss.aws" if region == 2 else "scripts.oss.aliyun"
 class Guard(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in blocked:
+        if fullname == other_provider or fullname.split(".")[0] in blocked:
             raise RuntimeError("Unselected storage SDK loaded: " + fullname)
 sys.meta_path.insert(0, Guard())
 from scripts.oss import storage
-class FakeClient:
-    def __init__(self, **kwargs):
-        self.options = kwargs
-target = "AliOssClient" if region == 2 else "AwsOssClient"
-with patch.object(storage, target, FakeClient):
-    client = storage.create_storage_client(types.SimpleNamespace(regionId=region, accessToken="synthetic-token"))
-print(json.dumps(client.options))
+from scripts.oss.sts import StsTokenError
+with patch.object(storage, "build_http_client"), patch.object(
+    storage, "fetch_sts_credentials", side_effect=StsTokenError("offline")
+) as fetch:
+    try:
+        storage.create_storage_client(types.SimpleNamespace(regionId=region, accessToken="synthetic-token"))
+    except StsTokenError:
+        pass
+fetch.assert_called_once()
+sdk = "oss2" if region == 2 else "boto3"
+print(json.dumps({"region_id": fetch.call_args.kwargs["region_id"],
+                  "service": fetch.call_args.kwargs["service"], "sdk_loaded": sdk in sys.modules}))
 '''
         for region in (1, 2, 3):
             with self.subTest(region=region):
@@ -115,3 +121,4 @@ print(json.dumps(client.options))
                 options = json.loads(result.stdout)
                 self.assertEqual(options["region_id"], region)
                 self.assertEqual(options["service"], "aliyun" if region == 2 else "aws")
+                self.assertTrue(options["sdk_loaded"])

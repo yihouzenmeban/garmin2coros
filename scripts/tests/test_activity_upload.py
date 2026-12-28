@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from scripts.coros.coros_client import CorosActivityUploadError, CorosClient
 from scripts.coros.importer import CorosImporter
-from scripts.oss.storage import AliOssClient, AwsOssClient
+from scripts.oss.aliyun import AliOssClient
+from scripts.oss.aws import AwsOssClient
 from scripts.oss.credentials import CredentialManager, UploadSession
 
 

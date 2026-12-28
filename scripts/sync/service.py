@@ -11,7 +11,8 @@ from scripts.coros.coros_client import CorosActivityUploadError, CorosClient
 from scripts.coros.importer import CorosImporter
 from scripts.garmin.client import GarminApiError, create_garmin_client
 from scripts.garmin.cn.garth_auth import GarthOAuthConsumerError
-from scripts.oss.storage import StsTokenError, create_storage_client
+from scripts.oss.storage import create_storage_client
+from scripts.oss.sts import StsTokenError
 from scripts.utils.common import atomic_write
 from scripts.utils.sync_errors import (
     GARMIN_AUTH_EXIT_CODE, error_chain, is_garmin_auth_error, network_error_detail,

@@ -16,7 +16,7 @@ from scripts.config import StatePaths, load_worker_settings
 from scripts.coros.coros_client import CorosActivityUploadError, CorosLoginError
 from scripts.garmin.client import GarminClient as RealGarminClient
 from scripts.garmin.cn import garth_auth
-from scripts.oss.storage import StsTokenError
+from scripts.oss.sts import StsTokenError
 from scripts.sync import service
 from scripts.sync.repository import SyncRepository
 from scripts.tests.test_transfer import archive_bytes
@@ -59,10 +59,10 @@ class GarminSyncCorosTest(unittest.TestCase):
             patch("scripts.sync.service.CorosClient", return_value=self.coros)
         )
         self.ali_factory = self.start_patch(
-            patch("scripts.oss.storage.AliOssClient", return_value=self.storage)
+            patch("scripts.oss.aliyun.AliOssClient", return_value=self.storage)
         )
         self.aws_factory = self.start_patch(
-            patch("scripts.oss.storage.AwsOssClient", return_value=self.storage)
+            patch("scripts.oss.aws.AwsOssClient", return_value=self.storage)
         )
 
     def start_patch(self, patcher):

@@ -14,7 +14,9 @@ import boto3
 import oss2
 
 from scripts.oss import storage
-from scripts.oss.storage import StsTokenError
+from scripts.oss.aliyun import AliOssClient
+from scripts.oss.aws import AwsOssClient
+from scripts.oss.sts import StsTokenError
 
 
 class OssInitializationTest(unittest.TestCase):
@@ -47,7 +49,7 @@ class OssInitializationTest(unittest.TestCase):
         )
 
     def test_ali_client_uses_authenticated_sts_region_and_bucket(self):
-        client = storage.AliOssClient(access_token="test-login-token", region_id=2)
+        client = AliOssClient(access_token="test-login-token", region_id=2)
 
         self.assertEqual(client.bucket, "sts-selected-bucket")
         self.ali_auth.assert_called_once_with(
@@ -65,7 +67,7 @@ class OssInitializationTest(unittest.TestCase):
         self.credentials["Region"] = "cn-shanghai"
         self.set_credentials(self.credentials)
 
-        storage.AliOssClient(access_token="test-login-token", region_id=2)
+        AliOssClient(access_token="test-login-token", region_id=2)
 
         self.assertEqual(
             self.ali_bucket.call_args.args[1], "https://oss-cn-shanghai.aliyuncs.com"
@@ -81,7 +83,7 @@ class OssInitializationTest(unittest.TestCase):
             return bucket
 
         self.ali_bucket.side_effect = bucket_factory
-        client = storage.AliOssClient(access_token="test-login-token", region_id=2)
+        client = AliOssClient(access_token="test-login-token", region_id=2)
         barrier = threading.Barrier(2, timeout=2)
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(output):
@@ -109,7 +111,7 @@ class OssInitializationTest(unittest.TestCase):
             "Bucket": "sts-selected-bucket",
         })
 
-        client = storage.AwsOssClient(
+        client = AwsOssClient(
             bucket="coros-s3", access_token="test-login-token", region_id=1
         )
 
@@ -128,7 +130,7 @@ class OssInitializationTest(unittest.TestCase):
         self.assertEqual(self.http.request.call_args.args[1], "https://training.coros.com/api/proxy/oss/sts")
 
     def test_ali_expiration_fetches_new_credentials_and_retries_the_upload(self):
-        client = storage.AliOssClient(access_token="synthetic-login", region_id=2)
+        client = AliOssClient(access_token="synthetic-login", region_id=2)
         expired = RuntimeError("synthetic")
         expired.code = "SecurityTokenExpired"
         self.ali_bucket.return_value.put_object_from_file.side_effect = [expired, SimpleNamespace(status=200)]
@@ -159,7 +161,7 @@ class OssInitializationTest(unittest.TestCase):
             return SimpleNamespace(status=200)
 
         worker.put_object_from_file.side_effect = slow_upload
-        client = storage.AliOssClient(access_token="synthetic-login")
+        client = AliOssClient(access_token="synthetic-login")
         with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as pool:
             path = Path(directory) / "activity.zip"
             path.write_bytes(b"synthetic")
@@ -186,7 +188,7 @@ class OssInitializationTest(unittest.TestCase):
                               "SessionToken": "synthetic", "Region": "us-west-2", "Bucket": "test-bucket"})
         old, fresh = Mock(), Mock()
         self.aws_sdk.side_effect = [old, fresh]
-        client = storage.AwsOssClient(access_token="synthetic-login", region_id=1)
+        client = AwsOssClient(access_token="synthetic-login", region_id=1)
         try:
             raise ClientError({"Error": {"Code": "ExpiredToken"}}, "PutObject")
         except ClientError as cause:
@@ -213,7 +215,7 @@ class OssInitializationTest(unittest.TestCase):
             error.code = "ExpiredToken"
             sdk.upload_file.side_effect = error
         old.close.side_effect = OSError("private-test-marker")
-        client = storage.AwsOssClient(access_token="synthetic-login")
+        client = AwsOssClient(access_token="synthetic-login")
         with self.assertRaisesRegex(RuntimeError, "expired"):
             client.multipart_upload("activity.zip", "first.zip")
         old.close.assert_called_once_with()
@@ -230,7 +232,7 @@ class OssInitializationTest(unittest.TestCase):
         self.http.request.return_value = SimpleNamespace(
             status=404, headers={"Content-Type": "text/html"}, data=b"<html>private-test-marker</html>"
         )
-        for client_class in (storage.AliOssClient, storage.AwsOssClient):
+        for client_class in (AliOssClient, AwsOssClient):
             with self.subTest(client=client_class.__name__):
                 with self.assertRaisesRegex(StsTokenError, "HTTP 404") as exception:
                     client_class(access_token="test-login-token", region_id=2)
@@ -239,7 +241,7 @@ class OssInitializationTest(unittest.TestCase):
         self.aws_sdk.assert_not_called()
 
     def test_both_clients_require_a_coros_session_before_network_access(self):
-        for client_class in (storage.AliOssClient, storage.AwsOssClient):
+        for client_class in (AliOssClient, AwsOssClient):
             with self.subTest(client=client_class.__name__):
                 with self.assertRaisesRegex(StsTokenError, "login"):
                     client_class()

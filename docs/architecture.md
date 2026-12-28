@@ -37,8 +37,9 @@ run_sync.sh → sync_accounts.py → worker.py → sync/service.py
 
 `coros/coros_client.py` 包含精简后的 `REGION_CONFIG` 与 COROS 登录/导入客户端。
 `coros/importer.py` 封装 MD5 计算、对象存储上传与 COROS 导入。
-`oss/storage.py` 按 COROS 区域延迟导入 SDK（`oss2` 或 `boto3`）并封装 STS 获取与上传，
-与 `oss/credentials.py` 的 `CredentialManager` 共用过期刷新逻辑：明确的过期错误触发一次刷新及上传重试，刷新由锁串行化；
+`oss/storage.py` 管理上传客户端的公共生命周期，按 COROS 区域加载 `oss/aliyun.py` 或 `oss/aws.py`，
+对应客户端初始化时才导入 `oss2` 或 `boto3`。`oss/sts.py` 请求、解码并校验临时凭据。
+`oss/credentials.py` 的 `CredentialManager` 在明确的凭据过期错误后刷新一次并重试上传，刷新由锁串行化。
 在途上传保留各自会话，阿里云使用线程独立客户端。刷新期间 bucket 改变会报错，避免导入错位。
 普通网络错误、权限错误和导入拒绝不会被当作 STS 过期。
 

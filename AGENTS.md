@@ -9,7 +9,7 @@
 - `scripts/sync/`：同步编排与扫描检查点（`service.py`）、单条运动传输与缓存（`transfer.py`）、任务状态与重试队列（`repository.py`）。
 - `scripts/garmin/`：客户端协议与工厂（`client.py`）；`com/personal_api.py`：国际区 Personal API；`cn/`：Garth 认证、加密 token、浏览器登录、OAuth 与 token 生成。
 - `scripts/coros/`：区域配置、登录与导入客户端（`coros_client.py`）和上传导入编排（`importer.py`）。
-- `scripts/oss/`：区域延迟加载的上传客户端与 STS 获取（`storage.py`）、共享凭据刷新管理（`credentials.py`）。
+- `scripts/oss/`：区域选择与公共上传逻辑（`storage.py`）、阿里云与 AWS 上传（`aliyun.py`、`aws.py`）、STS 获取（`sts.py`）、共享凭据刷新管理（`credentials.py`）。
 - `scripts/utils/`：通用工具（`common.py`）、错误分类（`sync_errors.py`）、进度与耗时统计（`sync_progress.py`）。
 - `scripts/account_config.py`、`scripts/account_state.py`：配置与账号状态管理。
 - `scripts/runtime_setup.py`：运行依赖按需检查与安装。
