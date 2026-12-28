@@ -5,12 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts.sync.repository import SyncRepository, _batch_known
-
-
-def contains_all(repository: SyncRepository, activity_ids: list[int]) -> bool:
-    with repository._connection() as connection:
-        return _batch_known(connection, tuple(dict.fromkeys(activity_ids)))
+from scripts.sync.repository import SyncRepository
 
 
 class SyncRepositoryTest(unittest.TestCase):
@@ -39,25 +34,31 @@ class SyncRepositoryTest(unittest.TestCase):
             repository = SyncRepository(self.path)
             repository.initialize()
             self.assertTrue(repository.has_activities())
-            self.assertTrue(contains_all(repository, [1, 2000, 1]))
-            self.assertFalse(contains_all(repository, [1, 2001, 1]))
+            self.assertEqual(repository.known_ids([1, 2000, 1]), {1, 2000})
+            self.assertEqual(repository.known_ids([1, 2001, 1]), {1})
 
     def test_known_page_includes_pending_failed_and_synced_records(self):
         self.assertFalse(self.repository.has_activities())
         self.repository.save_activities([11, 22, 33])
         self.repository.mark_failed(22)
         self.repository.mark_synced(33)
-        self.assertTrue(contains_all(self.repository, [11, 22, 33]))
-        self.assertFalse(contains_all(self.repository, [11, 22, 44]))
+        self.assertEqual(self.repository.known_ids([11, 22, 33, 44]), {11, 22, 33})
 
     def test_batch_check_stops_at_the_first_missing_id(self):
         known = list(range(1, 500))
         self.repository.save_activities(known)
-        with self.limit_database_work(steps=2500):
-            self.assertFalse(contains_all(self.repository, [500, *known]))
-        self.assertFalse(contains_all(self.repository, [*known, 500]))
-        self.repository.save_activities([*known, 500])
-        self.assertTrue(contains_all(self.repository, [500, *known]))
+        with closing(sqlite3.connect(self.path)) as connection:
+            # Limit just the lookup. The following INSERT processes the whole batch.
+            def before_statement(sql):
+                if sql.startswith("INSERT"):
+                    connection.set_progress_handler(None, 0)
+
+            connection.set_trace_callback(before_statement)
+            connection.set_progress_handler(lambda: 1, 2500)
+            with patch.object(sqlite3, "connect", return_value=connection):
+                self.repository.save_activities([500, *known])
+        self.repository.save_activities([*known, 501])
+        self.assertEqual(self.repository.known_ids(), set(range(1, 502)))
 
     def test_replaying_known_history_does_not_write_or_advance_sequence(self):
         self.repository.save_activities(range(1, 1251))
@@ -180,7 +181,7 @@ class SyncRepositoryTest(unittest.TestCase):
                         [(11, 0), (11, 1)],
                     )
                 self.repository.initialize()
-                self.assertFalse(contains_all(self.repository, [11, 22]))
+                self.assertEqual(self.repository.known_ids([11, 22]), {11})
                 self.repository.save_activities([11, 22])
                 self.assertEqual(self.repository.pending_ids(), [22])
                 with closing(sqlite3.connect(self.path)) as connection:

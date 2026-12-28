@@ -28,18 +28,16 @@ def account_data(account_id="account_a"):
 
 
 class AccountConfigTest(unittest.TestCase):
-    def test_download_workers_default_override_validation_and_migration(self):
+    def test_download_workers_default_override_and_validation(self):
         data = account_data()
         self.assertEqual(account_config.parse_config({"accounts": [data]})[0].env["SYNC_DOWNLOAD_WORKERS"], "4")
         data["options"] = {"SYNC_DOWNLOAD_WORKERS": 2}
         profile = account_config.parse_config({"accounts": [data]})[0]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "config.local.json"
-            account_config.initialize_config(path, seed=profile)
-            self.assertEqual(account_config.load_accounts(path, env={})[0].env["SYNC_DOWNLOAD_WORKERS"], "2")
+        self.assertEqual(profile.env["SYNC_DOWNLOAD_WORKERS"], "2")
         for value in (0, 9, True, "2"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 account_config.parse_config({"accounts": [account_data()], "defaults": {"SYNC_DOWNLOAD_WORKERS": value}})
+
     def test_upload_workers_default_and_group_override_are_isolated(self):
         first, second = account_data(), account_data("account_b")
         self.assertEqual(account_config.parse_config({"accounts": [first]})[0].env["SYNC_UPLOAD_WORKERS"], "4")
@@ -62,15 +60,17 @@ class AccountConfigTest(unittest.TestCase):
         environment = account_config.worker_environment(profile, {"SYNC_PROGRESS_TTY": "1"})
         self.assertNotIn("SYNC_PROGRESS_TTY", environment)
 
-    def test_upload_workers_survive_initialization_as_integer(self):
+    def test_file_worker_limits_reach_typed_settings_as_integers(self):
         data = account_data()
-        data["options"] = {"SYNC_UPLOAD_WORKERS": 2}
-        profile = account_config.parse_config({"accounts": [data]})[0]
+        data["options"] = {"SYNC_UPLOAD_WORKERS": 2, "SYNC_DOWNLOAD_WORKERS": 3}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.local.json"
-            account_config.initialize_config(path, seed=profile)
-            migrated = account_config.load_accounts(path, env={})[0]
-        self.assertEqual(migrated.env["SYNC_UPLOAD_WORKERS"], "2")
+            path.write_text(json.dumps({"accounts": [data]}))
+            account = account_config.load_accounts(path, env={})[0]
+            env = account_config.worker_environment(account, {}, directory)
+            settings = account_config.runtime_config.load_worker_settings(env)
+        self.assertEqual(settings.options.upload_workers, 2)
+        self.assertEqual(settings.options.download_workers, 3)
 
     def test_defaults_and_group_options_are_merged_without_credentials_in_repr(self):
         data = account_data()
@@ -193,17 +193,14 @@ class AccountConfigTest(unittest.TestCase):
                 account_config.initialize_config(path)
             self.assertEqual(path.read_bytes(), original)
 
-    def test_init_from_selected_account_preserves_pair_options_and_salt(self):
+    def test_worker_environment_preserves_selected_pair_options_and_salt(self):
         data = account_data()
         data["options"] = {"GARMIN_BROWSER_HEADLESS": True}
         profile = account_config.parse_config({"accounts": [data]})[0]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "config.local.json"
-            account_config.initialize_config(path, seed=profile)
-            migrated = account_config.load_accounts(path, env={})
-            for key in account_config.CREDENTIAL_KEYS:
-                self.assertEqual(migrated[0].env[key], profile.env[key])
-            self.assertEqual(migrated[0].env["GARMIN_BROWSER_HEADLESS"], "1")
+        env = account_config.worker_environment(profile, {})
+        for key in account_config.CREDENTIAL_KEYS:
+            self.assertEqual(env[key], profile.env[key])
+        self.assertEqual(env["GARMIN_BROWSER_HEADLESS"], "1")
 
     def test_inline_json_is_supported_and_explicit_file_has_priority(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -174,37 +174,8 @@ def worker_environment(
     return values
 
 
-def initialize_config(path: str | Path = DEFAULT_CONFIG_FILE, seed: Account | None = None) -> Path:
+def initialize_config(path: str | Path = DEFAULT_CONFIG_FILE) -> Path:
     target = Path(path)
     data = json.loads(EXAMPLE_CONFIG_FILE.read_text(encoding="utf-8"))
-    if seed is not None:
-        account = seed
-        group = data["accounts"][0]
-        group["id"] = account.id
-        group["garmin"] = {
-            "domain": account.env["GARMIN_AUTH_DOMAIN"],
-            "backend": account.env.get("GARMIN_BACKEND", "garth"),
-            "email": account.env["GARMIN_EMAIL"],
-        }
-        if group["garmin"]["backend"] == "personal_api":
-            if account.env.get("GARMIN_API_KEY_ENV"):
-                group["garmin"]["api_key_env"] = account.env["GARMIN_API_KEY_ENV"]
-            else:
-                group["garmin"]["api_key"] = account.env.get("GARMIN_PERSONAL_API_KEY", "")
-        else:
-            group["garmin"].update(
-                password=account.env["GARMIN_PASSWORD"],
-                token_salt=account.env["GARMIN_TOKEN_SALT"],
-            )
-        data["accounts"] = [group, *[item for item in data["accounts"][1:]
-                                    if item["id"].casefold() != account.id.casefold()]]
-        group["coros"] = {key: account.env[f"COROS_{key.upper()}"] for key in ("email", "password")}
-        group["options"] = {key: value for key, value in account.env.items() if key in OPTION_KEYS}
-        for key in ("GARMIN_NEWEST_NUM", "GARMIN_BROWSER_TIMEOUT_SECONDS", "SYNC_UPLOAD_WORKERS", "SYNC_DOWNLOAD_WORKERS"):
-            if key in group["options"]:
-                group["options"][key] = int(group["options"][key])
-        for key in ("GARMIN_BROWSER_HEADLESS", "GARMIN_BROWSER_CI_MODE"):
-            if key in group["options"]:
-                group["options"][key] = group["options"][key] == "1"
     write_private_file(target, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return target

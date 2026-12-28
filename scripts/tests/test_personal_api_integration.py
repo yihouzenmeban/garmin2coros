@@ -59,17 +59,17 @@ class PersonalApiIntegrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             account_config.parse_config({"accounts": [data]})
 
-    def test_json_key_survives_private_initialization_and_rotation_keeps_binding(self):
+    def test_json_key_reaches_worker_and_rotation_keeps_binding(self):
         data = personal_account()
         del data["garmin"]["api_key_env"]
         data["garmin"]["api_key"] = "synthetic-json-key"
-        profile = account_config.parse_config({"accounts": [data]})[0]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            account_config.initialize_config(path, seed=profile)
-            loaded = account_config.load_accounts(path, env={})[0]
-            self.assertEqual(loaded.env, profile.env)
-            self.assertEqual(json.loads(path.read_text())["accounts"][0]["garmin"]["api_key"], "synthetic-json-key")
+            account_config.initialize_config(path)
+            path.write_text(json.dumps({"accounts": [data]}))
+            profile = account_config.load_accounts(path, env={})[0]
+            env = account_config.worker_environment(profile, {}, directory)
+            self.assertEqual(env["GARMIN_PERSONAL_API_KEY"], "synthetic-json-key")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         data["garmin"]["api_key"] = "synthetic-rotated-key"
         rotated = account_config.parse_config({"accounts": [data]})[0]
@@ -113,14 +113,13 @@ class PersonalApiIntegrationTest(unittest.TestCase):
             rotated = account_config.parse_config({"accounts": [rotated]})[0]
             self.assertEqual(account_state.binding(new), account_state.binding(rotated))
 
-    def test_initialize_preserves_personal_backend_and_environment_reference(self):
-        profile = account_config.parse_config({"accounts": [personal_account()]})[0]
+    def test_file_preserves_personal_backend_and_environment_reference(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            account_config.initialize_config(path, seed=profile)
+            path.write_text(json.dumps({"accounts": [personal_account()]}))
             loaded = account_config.load_accounts(path, env={})[0]
-            self.assertEqual(loaded.env, profile.env)
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(loaded.env["GARMIN_BACKEND"], "personal_api")
+            self.assertEqual(loaded.env["GARMIN_API_KEY_ENV"], "GARMIN_ACCOUNT_A_API_KEY")
 
     def test_key_redaction_covers_raw_encoded_and_unknown_api_keys(self):
         env = {"GARMIN_PERSONAL_API_KEY": "synthetic-key+/="}
